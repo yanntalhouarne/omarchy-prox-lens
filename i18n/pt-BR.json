@@ -101,5 +101,10 @@
   "setup.missingPermTitle": "%1 conectado, mas o token %2 ainda não tem permissões",
   "setup.missingPermHint": "No Proxmox: Add → API Token Permission · Caminho / · Função PVEAuditor · Propagate ✓",
   "setup.openPermissions": "Abrir Permissões",
-  "setup.recheck": "Verificar"
+  "setup.recheck": "Verificar",
+  "setup.guideToggle": "Guia",
+  "setup.guideTitle": "Na Web UI do Proxmox (Datacenter → Permissions):",
+  "setup.guideStep1": "1. API Tokens → Add · User: root@pam · Token ID: proxlens · Privilege Separation ✓ → Copy Secret Value",
+  "setup.guideStep2": "2. Permissions → Add → API Token Permission · Path: / · Token: root@pam!proxlens · Role: PVEAuditor (somente leitura) ou função com Sys.Audit, VM.Audit, Datastore.Audit, VM.PowerMgmt, VM.Snapshot · Propagate ✓",
+  "setup.guideStep3": "3. Clique em Colar acima e depois em Conectar (ou Adicionar servidor)."
 }

@@ -66,6 +66,7 @@ Item {
   property string taskFilter: "all"   // "all" | "running" | "errors" | "backups"
   property int selectedIndex: 0
   property bool showSetup: false
+  property bool showGuide: false
   property string editingServerId: ""
   property string editingServerLabel: ""
   property string editingServerTokenId: ""
@@ -712,25 +713,17 @@ Item {
             }
 
             Button {
-              text: strings.t("setup.stepTokens")
-              iconText: "󰏌"
+              text: strings.t("setup.guideToggle")
+              iconText: "󰋗"
+              selected: popup.showGuide || !popup.configured
               fontSize: Math.max(9, Style.font.caption - 1)
               iconSize: Math.max(9, Style.font.caption - 1)
+              bordered: true
               horizontalPadding: Style.space(6)
               verticalPadding: Style.space(2)
-              foreground: popup.accent
-              onClicked: popup.openTokensPageRequested(hostInput.text.trim())
-            }
-
-            Button {
-              text: strings.t("setup.stepPerms")
-              iconText: "󰏌"
-              fontSize: Math.max(9, Style.font.caption - 1)
-              iconSize: Math.max(9, Style.font.caption - 1)
-              horizontalPadding: Style.space(6)
-              verticalPadding: Style.space(2)
-              foreground: popup.accent
-              onClicked: popup.openPermissionsPageRequested(hostInput.text.trim())
+              foreground: (popup.showGuide || !popup.configured) ? popup.accent : popup.muted
+              accent: popup.accent
+              onClicked: popup.showGuide = !popup.showGuide
             }
           }
 
@@ -1248,13 +1241,86 @@ Item {
             font.pixelSize: Math.max(9, Style.font.caption - 1)
           }
 
-          PlainText {
+          // Built-in step-by-step Proxmox Web UI instructions (auto-shown on first setup, toggleable via Guide)
+          Rectangle {
+            visible: popup.showGuide || !popup.configured
             width: parent.width
-            wrapMode: Text.WordWrap
-            text: strings.t("setup.hint")
-            color: popup.muted
-            font.family: Style.font.family
-            font.pixelSize: Math.max(9, Style.font.caption - 1)
+            implicitHeight: visible ? guideCol.implicitHeight + Style.space(10) : 0
+            radius: Math.max(2, popup._cardRadius() - 2)
+            color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.04)
+            border.width: Style.spacing.hairline
+            border.color: popup.cardBorder
+
+            Column {
+              id: guideCol
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.top: parent.top
+              anchors.margins: Style.space(6)
+              spacing: Style.space(3)
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(6)
+                PlainText {
+                  Layout.fillWidth: true
+                  elide: Text.ElideRight
+                  text: strings.t("setup.guideTitle")
+                  color: popup.accent
+                  font.family: Style.font.family
+                  font.pixelSize: Math.max(9, Style.font.caption - 1)
+                  font.bold: true
+                }
+                Button {
+                  text: strings.t("setup.stepTokens")
+                  iconText: "󰏌"
+                  fontSize: Math.max(9, Style.font.caption - 1)
+                  iconSize: Math.max(9, Style.font.caption - 1)
+                  bordered: true
+                  horizontalPadding: Style.space(6)
+                  verticalPadding: Style.space(1)
+                  foreground: popup.accent
+                  accent: popup.accent
+                  onClicked: popup.openTokensPageRequested(hostInput.text.trim())
+                }
+                Button {
+                  text: strings.t("setup.stepPerms")
+                  iconText: "󰏌"
+                  fontSize: Math.max(9, Style.font.caption - 1)
+                  iconSize: Math.max(9, Style.font.caption - 1)
+                  bordered: true
+                  horizontalPadding: Style.space(6)
+                  verticalPadding: Style.space(1)
+                  foreground: popup.accent
+                  accent: popup.accent
+                  onClicked: popup.openPermissionsPageRequested(hostInput.text.trim())
+                }
+              }
+              PlainText {
+                width: parent.width
+                wrapMode: Text.WordWrap
+                text: strings.t("setup.guideStep1")
+                color: popup.fg
+                font.family: Style.font.family
+                font.pixelSize: Math.max(9, Style.font.caption - 1)
+              }
+              PlainText {
+                width: parent.width
+                wrapMode: Text.WordWrap
+                text: strings.t("setup.guideStep2")
+                color: popup.fg
+                font.family: Style.font.family
+                font.pixelSize: Math.max(9, Style.font.caption - 1)
+              }
+              PlainText {
+                width: parent.width
+                wrapMode: Text.WordWrap
+                text: strings.t("setup.guideStep3")
+                color: popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Math.max(9, Style.font.caption - 1)
+              }
+            }
           }
         }
       }

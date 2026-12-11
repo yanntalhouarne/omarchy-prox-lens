@@ -101,5 +101,10 @@
   "setup.missingPermTitle": "%1 forbundet, men token %2 har ingen tilladelser endnu",
   "setup.missingPermHint": "I Proxmox: Add → API Token Permission · Path / · Role PVEAuditor · Propagate ✓",
   "setup.openPermissions": "Åbn Tilladelser",
-  "setup.recheck": "Tjek igen"
+  "setup.recheck": "Tjek igen",
+  "setup.guideToggle": "Guide",
+  "setup.guideTitle": "I Proxmox Web-UI (Datacenter → Permissions):",
+  "setup.guideStep1": "1. API Tokens → Add · User: root@pam · Token ID: proxlens · Privilege Separation ✓ → Copy Secret Value",
+  "setup.guideStep2": "2. Permissions → Add → API Token Permission · Path: / · Token: root@pam!proxlens · Role: PVEAuditor (skrivebeskyttet) eller rolle med Sys.Audit, VM.Audit, Datastore.Audit, VM.PowerMgmt, VM.Snapshot · Propagate ✓",
+  "setup.guideStep3": "3. Klik Indsæt ovenfor, og derefter Forbind (eller Tilføj server)."
 }
