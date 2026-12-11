@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "Yann Talhouarne",
   "license": "MIT",
-  "description": "Proxmox VE cockpit for Omarchy: live VMs/LXCs, nodes, storage & backup alerts, inline snapshots, guarded power actions, and 1-click consoles",
+  "description": "Multi-server Proxmox VE cockpit for Omarchy: live VMs/LXCs, nodes, storage & backup alerts, inline snapshots, guarded power actions, and 1-click consoles",
   "homepage": "https://github.com/yanntalhouarne/omarchy-prox-lens",
   "repository": "https://github.com/yanntalhouarne/omarchy-prox-lens",
   "kinds": [
@@ -16,7 +16,7 @@
   },
   "barWidget": {
     "displayName": "ProxLens",
-    "description": "Monitor Proxmox VE nodes, VMs, LXCs, storage pools, and backup tasks with 1-click TLS certificate pinning, inline snapshots, guarded power controls, and SSH/noVNC consoles",
+    "description": "Monitor one or multiple Proxmox VE servers & clusters: live VMs, LXCs, storage pools, backup tasks, 1-click TLS cert pinning, inline snapshots, guarded power controls, and SSH/noVNC consoles",
     "category": "System",
     "allowMultiple": false,
     "defaultSection": "right"

@@ -25,18 +25,22 @@ Item {
   property string tlsMode: "system-ca"
   property string pinnedFingerprint: ""
   property bool tlsUntrusted: false
+  property string pendingServerId: ""
+  property string pendingServerLabel: ""
+  property string pendingServerHost: ""
   property string pendingFingerprint: ""
   property string pendingFingerprintHex: ""
   property string lastError: ""
   property bool readOnlyMode: false
   property int storageWarnPct: 85
 
-  property var clusterInfo: ({ name: "Proxmox VE", quorate: true, nodesTotal: 0, nodesOnline: 0, guestsTotal: 0, guestsRunning: 0 })
+  property var serversList: []
+  property var clusterInfo: ({ name: "Proxmox VE", quorate: true, serversTotal: 0, serversOnline: 0, nodesTotal: 0, nodesOnline: 0, guestsTotal: 0, guestsRunning: 0 })
   property var nodesList: []
   property var guestsList: []
   property var storageList: []
   property var tasksList: []
-  property var alertsInfo: ({ offlineNodes: 0, failedTasks24h: 0, failedBackups24h: 0, highStorageCount: 0 })
+  property var alertsInfo: ({ offlineServers: 0, offlineNodes: 0, failedTasks24h: 0, failedBackups24h: 0, highStorageCount: 0 })
 
   property bool loadingSnapshot: false
   property bool savingConfig: false
@@ -53,20 +57,25 @@ Item {
 
   // Local view state
   property string searchQuery: ""
-  property string guestFilter: "all" // "all" | "running" | "stopped" | "lxc" | "qemu"
+  property string serverFilter: "all" // "all" | <serverId>
+  property string guestFilter: "all"  // "all" | "running" | "stopped" | "lxc" | "qemu"
   property string nodeFilter: "all"
-  property string taskFilter: "all"  // "all" | "running" | "errors" | "backups"
+  property string taskFilter: "all"   // "all" | "running" | "errors" | "backups"
   property int selectedIndex: 0
   property bool showSetup: false
-  property string armedActionKey: ""  // e.g. "pve-main:qemu:104:shutdown"
+  property string editingServerId: ""
+  property string editingServerLabel: ""
+  property string editingServerTokenId: ""
+  property string armedActionKey: ""  // e.g. "pve-home:qemu:104:shutdown"
   property string armedSnapKey: ""    // e.g. "rollback:clean-base" or "delete:clean-base"
 
   signal tabSelected(string tab)
   signal closeRequested()
   signal refreshRequested()
-  signal openWebUiRequested(string hashPath)
+  signal openWebUiRequested(string baseOverride, string hashPath)
   signal openTokensPageRequested(string hostInput)
-  signal saveConfigRequested(string hostInput, string tokenInput, string pinHex)
+  signal saveConfigRequested(string serverId, string labelInput, string hostInput, string tokenInput, string pinHex)
+  signal removeServerRequested(string serverId)
   signal clearConfigRequested()
   signal pasteTokenRequested()
   signal openGuestConsoleRequested(var guest, bool preferWeb)
@@ -90,20 +99,45 @@ Item {
   readonly property color cardBorder: Qt.rgba(fg.r, fg.g, fg.b, 0.11)
   readonly property color inputBg: Qt.rgba(fg.r, fg.g, fg.b, 0.06)
 
-  readonly property var filteredGuests: Model.filterGuests(guestsList, searchQuery, guestFilter, nodeFilter)
-  readonly property var filteredTasks: Model.filterTasks(tasksList, taskFilter)
+  readonly property bool multiServer: Model.toArray(serversList).length > 1
+  readonly property var visibleNodes: Model.filterByServer(nodesList, serverFilter)
+  readonly property var visibleStorage: Model.filterByServer(storageList, serverFilter)
+  readonly property var filteredGuests: Model.filterGuests(guestsList, searchQuery, guestFilter, nodeFilter, serverFilter)
+  readonly property var filteredTasks: Model.filterTasks(tasksList, taskFilter, serverFilter)
   readonly property bool setupVisible: showSetup || !configured || tlsUntrusted
   readonly property int failedTasks24h: (alertsInfo && Number(alertsInfo.failedTasks24h)) ? Number(alertsInfo.failedTasks24h) : 0
   readonly property int highStorageCount: (alertsInfo && Number(alertsInfo.highStorageCount)) ? Number(alertsInfo.highStorageCount) : 0
 
   readonly property var nodeFilterChips: {
-    var ns = Model.toArray(nodesList)
+    // Only show node-level chips when a single server/cluster has 2+ nodes (multi-server uses the top server bar!)
+    if (multiServer && serverFilter === "all") return []
+    var ns = Model.toArray(visibleNodes)
     if (ns.length <= 1) return []
     var out = [{ id: "all", label: strings.t("guests.filterAll") }]
     for (var i = 0; i < ns.length; i++) {
       if (ns[i] && ns[i].name) out.push({ id: String(ns[i].name), label: String(ns[i].name) })
     }
     return out
+  }
+
+  function _clearServerForm() {
+    editingServerId = ""
+    editingServerLabel = ""
+    editingServerTokenId = ""
+    labelInput.text = ""
+    hostInput.text = ""
+    tokenInput.text = ""
+  }
+
+  function _loadServerForEdit(srv) {
+    if (!srv) return
+    editingServerId = String(srv.id || "")
+    editingServerLabel = String(srv.label || "")
+    editingServerTokenId = String(srv.tokenId || "")
+    labelInput.text = String(srv.label || "")
+    hostInput.text = srv.port && srv.port !== 8006 ? (srv.host + ":" + srv.port) : String(srv.host || "")
+    tokenInput.text = ""
+    Qt.callLater(function() { hostInput.forceActiveFocus() })
   }
 
   function _cardRadius() {
@@ -156,16 +190,26 @@ Item {
     }
   }
 
-  onHostChanged: {
-    if (host && hostInput.text === "") {
-      hostInput.text = port && port !== 8006 ? (host + ":" + port) : host
+  onSavingConfigChanged: {
+    if (!savingConfig && configured && !tlsUntrusted && lastError === "") {
+      _clearServerForm()
+      showSetup = false
     }
   }
 
-  onSavingConfigChanged: {
-    if (!savingConfig && configured && connected && !tlsUntrusted) {
-      tokenInput.text = ""
-      showSetup = false
+  onServerFilterChanged: {
+    nodeFilter = "all"
+    selectedIndex = 0
+  }
+
+  onServersListChanged: {
+    if (serverFilter !== "all") {
+      var list = Model.toArray(serversList)
+      var found = false
+      for (var i = 0; i < list.length; i++) {
+        if (list[i] && list[i].id === serverFilter) { found = true; break }
+      }
+      if (!found) serverFilter = "all"
     }
   }
 
@@ -178,9 +222,6 @@ Item {
       selectedIndex = 0
       armedActionKey = ""
       armedSnapKey = ""
-      if (host && hostInput.text === "") {
-        hostInput.text = port && port !== 8006 ? (host + ":" + port) : host
-      }
       Qt.callLater(function() {
         if (!popup.open) return
         if (popup.setupVisible) {
@@ -193,6 +234,7 @@ Item {
       })
     } else {
       showSetup = false
+      _clearServerForm()
       searchQuery = ""
       armedActionKey = ""
       armedSnapKey = ""
@@ -227,7 +269,7 @@ Item {
           popup.closeRequested()
         }
         event.accepted = true
-      } else if (!searchInput.activeFocus && !hostInput.activeFocus && !tokenInput.activeFocus && !snapNameInput.activeFocus && !snapDescInput.activeFocus) {
+      } else if (!searchInput.activeFocus && !labelInput.activeFocus && !hostInput.activeFocus && !tokenInput.activeFocus && !snapNameInput.activeFocus && !snapDescInput.activeFocus) {
         if (event.key === Qt.Key_1) { popup.tabSelected("guests"); event.accepted = true }
         else if (event.key === Qt.Key_2) { popup.tabSelected("nodes"); event.accepted = true }
         else if (event.key === Qt.Key_3) { popup.tabSelected("storage"); event.accepted = true }
@@ -273,6 +315,13 @@ Item {
               if (!popup.configured) return strings.t("header.unconfigured")
               if (!popup.connected) return strings.t("header.unreachable")
               var c = popup.clusterInfo || {}
+              if (popup.multiServer) {
+                return strings.t("header.serversSummary")
+                  .arg(Number(c.guestsRunning) || 0)
+                  .arg(Number(c.guestsTotal) || 0)
+                  .arg(Number(c.serversOnline) || 0)
+                  .arg(Number(c.serversTotal) || 0)
+              }
               return strings.t("header.summary")
                 .arg(Number(c.guestsRunning) || 0)
                 .arg(Number(c.guestsTotal) || 0)
@@ -381,7 +430,7 @@ Item {
           horizontalPadding: Style.space(5)
           verticalPadding: Style.space(4)
           foreground: popup.muted
-          onClicked: popup.openWebUiRequested("")
+          onClicked: popup.openWebUiRequested("", "")
         }
 
         Button {
@@ -397,7 +446,92 @@ Item {
         }
       }
 
-      // ===================== COLLAPSIBLE API & TLS PINNING SETUP =====================
+      // ===================== UNIFIED MULTI-SERVER SCOPE BAR =====================
+      Flow {
+        visible: popup.multiServer && !popup.setupVisible
+        width: parent.width
+        spacing: Style.space(5)
+
+        Rectangle {
+          readonly property bool isSel: popup.serverFilter === "all"
+          radius: Style.space(4)
+          implicitWidth: allSrvTxt.implicitWidth + Style.space(14)
+          implicitHeight: Style.space(21)
+          color: isSel ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.22) : popup.cardBg
+          border.width: Style.spacing.hairline
+          border.color: isSel ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.55) : popup.cardBorder
+
+          PlainText {
+            id: allSrvTxt
+            anchors.centerIn: parent
+            text: strings.t("servers.allChip").arg(Model.toArray(popup.serversList).length)
+            color: parent.isSel ? popup.fg : popup.muted
+            font.family: Style.font.family
+            font.pixelSize: Math.max(9, Style.font.caption - 1)
+            font.bold: parent.isSel
+          }
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: popup.serverFilter = "all"
+          }
+        }
+
+        Repeater {
+          model: Model.toArray(popup.serversList)
+          delegate: Rectangle {
+            id: srvChip
+            required property var modelData
+            readonly property bool isSel: popup.serverFilter === modelData.id
+            radius: Style.space(4)
+            implicitWidth: srvChipRow.implicitWidth + Style.space(12)
+            implicitHeight: Style.space(21)
+            color: isSel ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.22) : popup.cardBg
+            border.width: Style.spacing.hairline
+            border.color: isSel
+              ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.55)
+              : (!modelData.connected ? Qt.rgba(popup.critCol.r, popup.critCol.g, popup.critCol.b, 0.45) : popup.cardBorder)
+
+            Row {
+              id: srvChipRow
+              anchors.centerIn: parent
+              spacing: Style.space(5)
+              Rectangle {
+                width: Style.space(6)
+                height: Style.space(6)
+                radius: width / 2
+                color: srvChip.modelData.tlsUntrusted
+                  ? popup.warnCol
+                  : (srvChip.modelData.connected ? popup.okCol : popup.critCol)
+                anchors.verticalCenter: parent.verticalCenter
+              }
+              PlainText {
+                text: srvChip.modelData.label
+                color: srvChip.isSel ? popup.fg : popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Math.max(9, Style.font.caption - 1)
+                font.bold: srvChip.isSel
+                anchors.verticalCenter: parent.verticalCenter
+              }
+              PlainText {
+                visible: Boolean(srvChip.modelData.connected)
+                text: (Number(srvChip.modelData.guestsRunning) || 0) + "/" + (Number(srvChip.modelData.guestsTotal) || 0)
+                color: popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Math.max(8, Style.font.caption - 2)
+                anchors.verticalCenter: parent.verticalCenter
+              }
+            }
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: popup.serverFilter = srvChip.modelData.id
+            }
+          }
+        }
+      }
+
+      // ===================== COLLAPSIBLE API & MULTI-SERVER SETUP =====================
       Rectangle {
         visible: popup.setupVisible
         width: parent.width
@@ -422,13 +556,25 @@ Item {
             spacing: Style.space(6)
 
             PlainText {
-              text: strings.t("setup.title")
+              text: popup.editingServerId
+                ? strings.t("setup.editServer").arg(popup.editingServerLabel || popup.editingServerId)
+                : strings.t("setup.title")
               color: popup.fg
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
               font.bold: true
               Layout.fillWidth: true
               elide: Text.ElideRight
+            }
+
+            Button {
+              visible: popup.editingServerId !== ""
+              text: strings.t("action.cancel")
+              fontSize: Math.max(9, Style.font.caption - 1)
+              horizontalPadding: Style.space(6)
+              verticalPadding: Style.space(2)
+              foreground: popup.muted
+              onClicked: popup._clearServerForm()
             }
 
             Button {
@@ -441,22 +587,134 @@ Item {
               foreground: popup.accent
               onClicked: popup.openTokensPageRequested(hostInput.text.trim())
             }
+          }
 
-            Button {
-              visible: popup.configured
-              text: strings.t("action.forget")
-              fontSize: Math.max(9, Style.font.caption - 1)
-              horizontalPadding: Style.space(6)
-              verticalPadding: Style.space(2)
-              foreground: popup.critCol
-              onClicked: popup.clearConfigRequested()
+          // Configured servers list (supports adding 2+ independent Proxmox servers!)
+          Column {
+            visible: Model.toArray(popup.serversList).length > 0
+            width: parent.width
+            spacing: Style.space(3)
+
+            Repeater {
+              model: Model.toArray(popup.serversList)
+              delegate: Rectangle {
+                id: srvRow
+                required property var modelData
+                width: parent.width
+                height: Style.space(26)
+                radius: Math.max(2, popup._cardRadius() - 2)
+                color: popup.editingServerId === modelData.id
+                  ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.16)
+                  : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.04)
+                border.width: Style.spacing.hairline
+                border.color: popup.cardBorder
+
+                RowLayout {
+                  anchors.fill: parent
+                  anchors.leftMargin: Style.space(7)
+                  anchors.rightMargin: Style.space(4)
+                  spacing: Style.space(6)
+
+                  Rectangle {
+                    width: Style.space(7)
+                    height: Style.space(7)
+                    radius: width / 2
+                    color: srvRow.modelData.tlsUntrusted
+                      ? popup.warnCol
+                      : (srvRow.modelData.connected ? popup.okCol : popup.critCol)
+                  }
+                  PlainText {
+                    text: srvRow.modelData.label
+                    color: popup.fg
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    font.bold: true
+                  }
+                  PlainText {
+                    text: srvRow.modelData.host + ":" + srvRow.modelData.port + " · " + (srvRow.modelData.tlsMode || "tls")
+                    color: popup.muted
+                    font.family: Style.font.family
+                    font.pixelSize: Math.max(9, Style.font.caption - 1)
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                  }
+                  Button {
+                    iconText: "󰖟"
+                    iconSize: Math.max(9, Style.font.caption - 1)
+                    tooltipText: Model.neutralizeMarkup(strings.t("action.webUi"), 48)
+                    horizontalPadding: Style.space(4)
+                    verticalPadding: Style.space(1)
+                    foreground: popup.muted
+                    onClicked: popup.openWebUiRequested(srvRow.modelData.baseUrl, "")
+                  }
+                  Button {
+                    iconText: "󰏫"
+                    iconSize: Math.max(9, Style.font.caption - 1)
+                    tooltipText: Model.neutralizeMarkup(strings.t("setup.editTooltip"), 48)
+                    horizontalPadding: Style.space(4)
+                    verticalPadding: Style.space(1)
+                    foreground: popup.accent
+                    onClicked: popup._loadServerForEdit(srvRow.modelData)
+                  }
+                  Button {
+                    iconText: "󰅖"
+                    iconSize: Math.max(9, Style.font.caption - 1)
+                    tooltipText: Model.neutralizeMarkup(strings.t("setup.removeTooltip"), 48)
+                    horizontalPadding: Style.space(4)
+                    verticalPadding: Style.space(1)
+                    foreground: popup.critCol
+                    onClicked: {
+                      if (popup.editingServerId === srvRow.modelData.id) popup._clearServerForm()
+                      popup.removeServerRequested(srvRow.modelData.id)
+                    }
+                  }
+                }
+              }
             }
           }
 
-          // Host input row
+          // Label + Host input row
           RowLayout {
             width: parent.width
             spacing: Style.space(6)
+
+            Rectangle {
+              Layout.preferredWidth: Style.space(146)
+              implicitHeight: Style.space(26)
+              radius: Math.max(2, popup._cardRadius() - 2)
+              color: popup.inputBg
+              border.width: Style.spacing.hairline
+              border.color: labelInput.activeFocus ? popup.accent : popup.cardBorder
+
+              PlainText {
+                visible: labelInput.text === ""
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.left: parent.left
+                anchors.leftMargin: Style.space(7)
+                text: strings.t("setup.labelPlaceholder")
+                color: popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+              }
+
+              TextInput {
+                id: labelInput
+                anchors.fill: parent
+                leftPadding: Style.space(7)
+                rightPadding: Style.space(7)
+                verticalAlignment: TextInput.AlignVCenter
+                selectByMouse: true
+                activeFocusOnPress: true
+                maximumLength: 40
+                color: popup.fg
+                selectionColor: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.35)
+                selectedTextColor: popup.fg
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                clip: true
+                onAccepted: hostInput.forceActiveFocus()
+              }
+            }
 
             Rectangle {
               Layout.fillWidth: true
@@ -494,17 +752,9 @@ Item {
                 onAccepted: tokenInput.forceActiveFocus()
               }
             }
-
-            PlainText {
-              visible: popup.configured && popup.tokenId !== "" && !popup.tlsUntrusted
-              text: "󰄬 " + strings.t("setup.tlsTrusted").arg(popup.tlsMode)
-              color: popup.okCol
-              font.family: Style.font.family
-              font.pixelSize: Math.max(9, Style.font.caption - 1)
-            }
           }
 
-          // Token input + Paste + Connect
+          // Token input + Paste + Add/Connect
           RowLayout {
             width: parent.width
             spacing: Style.space(5)
@@ -522,7 +772,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.left: parent.left
                 anchors.leftMargin: Style.space(8)
-                text: popup.tokenId ? (popup.tokenId + "=••••••••") : strings.t("setup.tokenPlaceholder")
+                text: popup.editingServerTokenId ? (popup.editingServerTokenId + "=••••••••") : strings.t("setup.tokenPlaceholder")
                 color: popup.muted
                 font.family: Style.font.family
                 font.pixelSize: Style.font.caption
@@ -545,7 +795,7 @@ Item {
                 clip: true
                 onAccepted: {
                   if (!popup.savingConfig) {
-                    popup.saveConfigRequested(hostInput.text.trim(), tokenInput.text.trim(), "")
+                    popup.saveConfigRequested(popup.editingServerId, labelInput.text.trim(), hostInput.text.trim(), tokenInput.text.trim(), "")
                   }
                 }
               }
@@ -566,16 +816,16 @@ Item {
             }
 
             Button {
-              text: popup.savingConfig ? "…" : strings.t("action.save")
+              text: popup.savingConfig ? "…" : (popup.configured && !popup.editingServerId ? strings.t("setup.addServer") : strings.t("action.save"))
               fontSize: Style.font.caption
               bordered: true
-              horizontalPadding: Style.space(10)
+              horizontalPadding: Style.space(9)
               verticalPadding: Style.space(3)
               foreground: popup.fg
               accent: popup.accent
               onClicked: {
                 if (!popup.savingConfig) {
-                  popup.saveConfigRequested(hostInput.text.trim(), tokenInput.text.trim(), "")
+                  popup.saveConfigRequested(popup.editingServerId, labelInput.text.trim(), hostInput.text.trim(), tokenInput.text.trim(), "")
                 }
               }
             }
@@ -623,7 +873,10 @@ Item {
                   accent: popup.warnCol
                   onClicked: {
                     if (!popup.savingConfig) {
-                      popup.saveConfigRequested(hostInput.text.trim(), tokenInput.text.trim(), popup.pendingFingerprintHex)
+                      var sid = popup.editingServerId || popup.pendingServerId
+                      var lbl = labelInput.text.trim() || popup.pendingServerLabel
+                      var hst = hostInput.text.trim() || popup.pendingServerHost
+                      popup.saveConfigRequested(sid, lbl, hst, tokenInput.text.trim(), popup.pendingFingerprintHex)
                     }
                   }
                 }
@@ -1234,7 +1487,10 @@ Item {
                           elide: Text.ElideRight
                           text: {
                             var m = gCard.modelData
-                            var pts = [m.node]
+                            var loc = (popup.multiServer && m.serverLabel && m.serverLabel !== m.node)
+                              ? (m.serverLabel + "/" + m.node)
+                              : m.node
+                            var pts = [loc]
                             if (m.running) {
                               pts.push("CPU " + m.cpuPct.toFixed(1) + "%")
                               pts.push("RAM " + Model.formatBytes(m.memUsed) + "/" + Model.formatBytes(m.memTotal))
@@ -1396,7 +1652,7 @@ Item {
           clip: true
 
           PlainText {
-            visible: Model.toArray(popup.nodesList).length === 0
+            visible: Model.toArray(popup.visibleNodes).length === 0
             anchors.centerIn: parent
             text: strings.t("nodes.empty")
             color: popup.muted
@@ -1421,7 +1677,7 @@ Item {
               spacing: Style.space(6)
 
               Repeater {
-                model: Model.toArray(popup.nodesList)
+                model: Model.toArray(popup.visibleNodes)
                 delegate: Rectangle {
                   id: nCard
                   required property var modelData
@@ -1454,7 +1710,9 @@ Item {
                       }
 
                       PlainText {
-                        text: nCard.modelData.name
+                        text: (popup.multiServer && nCard.modelData.serverLabel && nCard.modelData.serverLabel !== nCard.modelData.name)
+                          ? (nCard.modelData.serverLabel + " / " + nCard.modelData.name)
+                          : nCard.modelData.name
                         color: popup.fg
                         font.family: Style.font.family
                         font.pixelSize: Style.font.bodySmall
@@ -1497,7 +1755,7 @@ Item {
                         horizontalPadding: Style.space(5)
                         verticalPadding: Style.space(2)
                         foreground: popup.muted
-                        onClicked: popup.openWebUiRequested("v1:0:=node/" + nCard.modelData.name)
+                        onClicked: popup.openWebUiRequested(nCard.modelData.serverBaseUrl || "", "v1:0:=node/" + nCard.modelData.name)
                       }
                     }
 
@@ -1614,7 +1872,7 @@ Item {
           clip: true
 
           PlainText {
-            visible: Model.toArray(popup.storageList).length === 0
+            visible: Model.toArray(popup.visibleStorage).length === 0
             anchors.centerIn: parent
             text: strings.t("storage.empty")
             color: popup.muted
@@ -1639,7 +1897,7 @@ Item {
               spacing: Style.space(5)
 
               Repeater {
-                model: Model.toArray(popup.storageList)
+                model: Model.toArray(popup.visibleStorage)
                 delegate: Rectangle {
                   id: stCard
                   required property var modelData
@@ -1690,7 +1948,9 @@ Item {
                       }
 
                       PlainText {
-                        text: stCard.modelData.node
+                        text: (popup.multiServer && stCard.modelData.serverLabel && stCard.modelData.serverLabel !== stCard.modelData.node)
+                          ? (stCard.modelData.serverLabel + " · " + stCard.modelData.node)
+                          : stCard.modelData.node
                         color: popup.muted
                         font.family: Style.font.family
                         font.pixelSize: Style.font.caption

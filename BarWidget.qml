@@ -34,17 +34,21 @@ BarWidget {
   property string tlsMode: "system-ca"
   property string pinnedFingerprint: ""
   property bool tlsUntrusted: false
+  property string pendingServerId: ""
+  property string pendingServerLabel: ""
+  property string pendingServerHost: ""
   property string pendingFingerprint: ""
   property string pendingFingerprintHex: ""
   property string lastError: ""
 
   property var toolsInfo: ({ ssh: true, terminal: true, wlCopy: true, wlPaste: true })
-  property var clusterInfo: ({ name: "Proxmox VE", quorate: true, nodesTotal: 0, nodesOnline: 0, guestsTotal: 0, guestsRunning: 0 })
+  property var serversList: []
+  property var clusterInfo: ({ name: "Proxmox VE", quorate: true, serversTotal: 0, serversOnline: 0, nodesTotal: 0, nodesOnline: 0, guestsTotal: 0, guestsRunning: 0 })
   property var nodesList: []
   property var guestsList: []
   property var storageList: []
   property var tasksList: []
-  property var alertsInfo: ({ offlineNodes: 0, failedTasks24h: 0, failedBackups24h: 0, highStorageCount: 0 })
+  property var alertsInfo: ({ offlineServers: 0, offlineNodes: 0, failedTasks24h: 0, failedBackups24h: 0, highStorageCount: 0 })
 
   property bool loadingSnapshot: false
   property bool savingConfig: false
@@ -70,6 +74,7 @@ BarWidget {
   readonly property string effectiveTlsMode: (demoMode && _demoBundle) ? _demoBundle.tlsMode : tlsMode
   readonly property string effectivePinnedFingerprint: (demoMode && _demoBundle) ? _demoBundle.pinnedFingerprint : pinnedFingerprint
   readonly property var effectiveTools: (demoMode && _demoBundle) ? _demoBundle.tools : toolsInfo
+  readonly property var effectiveServers: (demoMode && _demoBundle) ? (_demoBundle.servers || []) : serversList
   readonly property var effectiveCluster: (demoMode && _demoBundle) ? _demoBundle.cluster : clusterInfo
   readonly property var effectiveNodes: (demoMode && _demoBundle) ? _demoBundle.nodes : nodesList
   readonly property var effectiveGuests: (demoMode && _demoBundle) ? _demoBundle.guests : guestsList
@@ -108,12 +113,14 @@ BarWidget {
     toastTimer.restart()
   }
 
-  function _nodeAddress(nodeName) {
+  function _nodeAddress(serverId, nodeName, fallbackHost) {
     var ns = Model.toArray(effectiveNodes)
     for (var i = 0; i < ns.length; i++) {
-      if (ns[i] && ns[i].name === nodeName && ns[i].ip) return String(ns[i].ip)
+      if (ns[i] && ns[i].name === nodeName && (!serverId || ns[i].serverId === serverId) && ns[i].ip) {
+        return String(ns[i].ip)
+      }
     }
-    return effectiveHost
+    return fallbackHost || effectiveHost
   }
 
   function refreshSnapshot(full) {
@@ -126,7 +133,7 @@ BarWidget {
     snapshotProc.running = true
   }
 
-  function saveConfig(hostVal, tokenVal, pinHex) {
+  function saveConfig(serverId, labelVal, hostVal, tokenVal, pinHex) {
     if (demoMode) {
       _showToast(strings.t("toast.connected").arg("demo"), false)
       return
@@ -136,6 +143,8 @@ BarWidget {
     lastError = ""
     saveProc.buf = ""
     saveProc.payload = JSON.stringify({
+      id: String(serverId || "").trim(),
+      label: String(labelVal || "").trim(),
       host: String(hostVal || "").trim(),
       token: String(tokenVal || "").trim(),
       pinFingerprint: String(pinHex || "").trim()
@@ -143,6 +152,19 @@ BarWidget {
     saveProc.stdinEnabled = true
     saveProc.command = ["python3", "-B", helperPath, "save-config"]
     saveProc.running = true
+  }
+
+  function removeServer(serverId) {
+    var sid = String(serverId || "").trim()
+    if (!sid) return
+    if (demoMode) {
+      _showToast(strings.t("toast.serverRemoved"), false)
+      return
+    }
+    if (removeProc.running) return
+    removeProc.buf = ""
+    removeProc.command = ["python3", "-B", helperPath, "remove-server", "--server-id", sid]
+    removeProc.running = true
   }
 
   function clearConfig() {
@@ -163,8 +185,8 @@ BarWidget {
     pasteProc.running = true
   }
 
-  function openWebUi(hashPath) {
-    var url = Model.buildWebUiUrl(effectiveBaseUrl, hashPath || "")
+  function openWebUi(baseOverride, hashPath) {
+    var url = Model.buildWebUiUrl(baseOverride || effectiveBaseUrl, hashPath || "")
     if (!url) return
     if (demoMode) {
       _showToast(url, false)
@@ -186,7 +208,7 @@ BarWidget {
   function openGuestConsole(guest, preferWeb) {
     if (!guest) return
     if (guest.type === "lxc" && !preferWeb) {
-      var addr = _nodeAddress(guest.node)
+      var addr = _nodeAddress(guest.serverId, guest.node, guest.serverHost)
       var argv = Model.buildPctTerminalArgs(addr, sshUser, guest.vmid)
       if (argv) {
         if (demoMode) {
@@ -199,7 +221,7 @@ BarWidget {
         return
       }
     }
-    var url = Model.buildGuestConsoleUrl(effectiveBaseUrl, guest)
+    var url = Model.buildGuestConsoleUrl(guest.serverBaseUrl || effectiveBaseUrl, guest)
     if (!url) return
     if (demoMode) {
       _showToast(strings.t("toast.consoleOpened").arg(guest.name), false)
@@ -212,7 +234,7 @@ BarWidget {
 
   function openNodeSsh(node) {
     if (!node) return
-    var addr = node.ip || effectiveHost
+    var addr = node.ip || node.serverHost || effectiveHost
     var argv = Model.buildNodeSshArgs(addr, sshUser)
     if (!argv) return
     if (demoMode) {
@@ -235,13 +257,15 @@ BarWidget {
     actionProc.buf = ""
     actionProc.guestName = guest.name || ("#" + guest.vmid)
     actionProc.actionName = action
-    actionProc.command = [
+    var cmd = [
       "python3", "-B", helperPath, "guest-action",
       "--node", String(guest.node),
       "--type", String(guest.type),
       "--vmid", String(guest.vmid),
       "--action", String(action)
     ]
+    if (guest.serverId) cmd.push("--server-id", String(guest.serverId))
+    actionProc.command = cmd
     actionProc.running = true
   }
 
@@ -253,12 +277,14 @@ BarWidget {
     loadingSnapshots = true
     guestSnapshots = []
     snapListProc.buf = ""
-    snapListProc.command = [
+    var cmd = [
       "python3", "-B", helperPath, "guest-snapshots",
       "--node", String(guest.node),
       "--type", String(guest.type),
       "--vmid", String(guest.vmid)
     ]
+    if (guest.serverId) cmd.push("--server-id", String(guest.serverId))
+    snapListProc.command = cmd
     snapListProc.running = true
   }
 
@@ -286,6 +312,7 @@ BarWidget {
       "--vmid", String(snapshotGuest.vmid),
       "--name", clean
     ]
+    if (snapshotGuest.serverId) cmd.push("--server-id", String(snapshotGuest.serverId))
     if (op === "create" && desc) cmd.push("--description", Model.truncateText(desc, 120))
     snapOpProc.command = cmd
     snapOpProc.running = true
@@ -353,6 +380,7 @@ BarWidget {
         var d = JSON.parse(snapshotProc.buf)
         if (!d) return
         root.configured = Boolean(d.configured)
+        if (d.servers !== undefined) root.serversList = d.servers || []
         if (d.host !== undefined) root.host = String(d.host || "")
         if (d.port !== undefined) root.port = Number(d.port) || 8006
         if (d.baseUrl !== undefined) root.baseUrl = String(d.baseUrl || "")
@@ -361,12 +389,16 @@ BarWidget {
         if (d.pinnedFingerprint !== undefined) root.pinnedFingerprint = String(d.pinnedFingerprint || "")
         if (d.tools) root.toolsInfo = d.tools
 
+        root.tlsUntrusted = Boolean(d.tlsUntrusted)
+        root.pendingServerId = String(d.untrustedServerId || "")
+        root.pendingServerLabel = String(d.untrustedServerLabel || "")
+        root.pendingServerHost = String(d.untrustedServerHost || "")
+        root.pendingFingerprint = String(d.fingerprint || "")
+        root.pendingFingerprintHex = String(d.fingerprintHex || "")
+
         if (d.ok) {
           root.connected = Boolean(d.configured)
-          root.tlsUntrusted = false
-          root.pendingFingerprint = ""
-          root.pendingFingerprintHex = ""
-          root.lastError = ""
+          root.lastError = String(d.error || "")
           if (d.cluster) root.clusterInfo = d.cluster
           root.nodesList = d.nodes || []
           root.guestsList = d.guests || []
@@ -375,9 +407,6 @@ BarWidget {
           if (d.alerts) root.alertsInfo = d.alerts
         } else {
           root.connected = false
-          root.tlsUntrusted = Boolean(d.tlsUntrusted)
-          root.pendingFingerprint = String(d.fingerprint || "")
-          root.pendingFingerprintHex = String(d.fingerprintHex || "")
           root.lastError = String(d.error || strings.t("error.requestFailed"))
         }
       } catch (e) {}
@@ -407,19 +436,28 @@ BarWidget {
           root.configured = true
           root.connected = true
           root.tlsUntrusted = false
+          root.pendingServerId = ""
+          root.pendingServerLabel = ""
+          root.pendingServerHost = ""
           root.pendingFingerprint = ""
           root.pendingFingerprintHex = ""
           root.lastError = ""
-          root.host = String(d.host || "")
-          root.port = Number(d.port) || 8006
-          root.baseUrl = String(d.baseUrl || "")
-          root.tokenId = String(d.tokenId || "")
-          root.tlsMode = String(d.tlsMode || "system-ca")
-          root.pinnedFingerprint = String(d.pinnedFingerprint || "")
-          root._showToast(strings.t("toast.connected").arg(d.pveVersion ? ("PVE " + d.pveVersion) : root.host), false)
+          if (d.servers) root.serversList = d.servers
+          var srv = d.server || (d.servers && d.servers[0]) || {}
+          root.host = String(srv.host || root.host)
+          root.port = Number(srv.port) || 8006
+          root.baseUrl = String(srv.baseUrl || root.baseUrl)
+          root.tokenId = String(srv.tokenId || root.tokenId)
+          root.tlsMode = String(srv.tlsMode || "system-ca")
+          root.pinnedFingerprint = String(srv.pinnedFingerprint || "")
+          var lbl = srv.label || (d.pveVersion ? ("PVE " + d.pveVersion) : root.host)
+          root._showToast(strings.t("toast.connected").arg(lbl), false)
           root.refreshSnapshot(true)
         } else {
           root.tlsUntrusted = Boolean(d && d.tlsUntrusted)
+          root.pendingServerId = String((d && d.id) || "")
+          root.pendingServerLabel = String((d && d.label) || "")
+          root.pendingServerHost = String((d && d.host) || "")
           root.pendingFingerprint = String((d && d.fingerprint) || "")
           root.pendingFingerprintHex = String((d && d.fingerprintHex) || "")
           root.lastError = String((d && d.error) || strings.t("error.requestFailed"))
@@ -433,17 +471,45 @@ BarWidget {
   }
 
   Process {
+    id: removeProc
+    property string buf: ""
+    stdout: SplitParser { onRead: function(line) { removeProc.buf += line } }
+    onExited: function() {
+      try {
+        var d = JSON.parse(removeProc.buf || "{}")
+        if (d && d.ok) {
+          root.serversList = d.servers || []
+          root.configured = Boolean(d.configured)
+          root._showToast(strings.t("toast.serverRemoved"), false)
+          if (root.configured) root.refreshSnapshot(true)
+          else {
+            root.connected = false
+            root.nodesList = []
+            root.guestsList = []
+            root.storageList = []
+            root.tasksList = []
+          }
+        }
+      } catch (e) {}
+    }
+  }
+
+  Process {
     id: clearProc
     property string buf: ""
     stdout: SplitParser { onRead: function(line) { clearProc.buf += line } }
     onExited: function() {
       root.configured = false
       root.connected = false
+      root.serversList = []
       root.host = ""
       root.baseUrl = ""
       root.tokenId = ""
       root.pinnedFingerprint = ""
       root.tlsUntrusted = false
+      root.pendingServerId = ""
+      root.pendingServerLabel = ""
+      root.pendingServerHost = ""
       root.pendingFingerprint = ""
       root.pendingFingerprintHex = ""
       root.lastError = ""
@@ -558,7 +624,7 @@ BarWidget {
 
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.MiddleButton) {
-        if (root.effectiveBaseUrl) root.openWebUi("")
+        if (root.effectiveBaseUrl) root.openWebUi("", "")
         else root.popupOpen = true
       } else if (mouseButton === Qt.RightButton) {
         if (root.popupOpen && root.activeTab === "nodes") {
@@ -673,11 +739,15 @@ BarWidget {
       tlsMode: root.effectiveTlsMode
       pinnedFingerprint: root.effectivePinnedFingerprint
       tlsUntrusted: root.tlsUntrusted
+      pendingServerId: root.pendingServerId
+      pendingServerLabel: root.pendingServerLabel
+      pendingServerHost: root.pendingServerHost
       pendingFingerprint: root.pendingFingerprint
       pendingFingerprintHex: root.pendingFingerprintHex
       lastError: root.lastError
       readOnlyMode: root.readOnlyMode
       storageWarnPct: root.storageWarnPct
+      serversList: root.effectiveServers
       clusterInfo: root.effectiveCluster
       nodesList: root.effectiveNodes
       guestsList: root.effectiveGuests
@@ -698,9 +768,10 @@ BarWidget {
       onTabSelected: function(tab) { root.activeTab = tab }
       onCloseRequested: root.close()
       onRefreshRequested: root.refreshSnapshot(true)
-      onOpenWebUiRequested: function(h) { root.openWebUi(h) }
+      onOpenWebUiRequested: function(base, h) { root.openWebUi(base, h) }
       onOpenTokensPageRequested: function(h) { root.openTokensPage(h) }
-      onSaveConfigRequested: function(h, t, p) { root.saveConfig(h, t, p) }
+      onSaveConfigRequested: function(sid, lbl, h, t, p) { root.saveConfig(sid, lbl, h, t, p) }
+      onRemoveServerRequested: function(sid) { root.removeServer(sid) }
       onClearConfigRequested: root.clearConfig()
       onPasteTokenRequested: root.pasteTokenFromClipboard()
       onOpenGuestConsoleRequested: function(g, web) { root.openGuestConsole(g, web) }

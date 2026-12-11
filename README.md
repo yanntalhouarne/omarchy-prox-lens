@@ -1,15 +1,16 @@
 # ProxLens
 
-A Proxmox VE cockpit for `omarchy-shell`: live VM & LXC monitoring, cluster node metrics, storage pool alerts, recent backup & task history, inline snapshots, guarded 2-click power actions, 1-click `pct enter` / noVNC consoles, and zero-terminal HTTPS onboarding with TOFU SHA-256 certificate pinning.
+A **multi-server** Proxmox VE cockpit for `omarchy-shell`: monitor one or multiple independent Proxmox VE servers and clusters in one unified bar dashboard, with live VM & LXC stats, node gauges, storage pool alerts, backup & task history, inline snapshots, guarded 2-click power actions, 1-click `pct enter` / noVNC consoles, and zero-terminal HTTPS onboarding with per-server TOFU SHA-256 certificate pinning.
 
 ![ProxLens preview](preview.png)
 
 ## Features
 
 - **Adaptive top-bar indicator:** Displays a crisp procedural vector emblem (`ProxLensIcon`) with an optional compact running/total guest pill (`● 5/6`). Turns **amber** when a datastore crosses your threshold or a backup/task failed in the last 24 hours, and **red** when a node or cluster is unreachable.
+- **True multi-server & cluster support:** Connect up to **8 independent standalone Proxmox VE servers** (e.g., over LAN, ZeroTier, Tailscale, or WireGuard) or multi-node clusters simultaneously—each with its own label, `0600` API token, and TLS pin. Filter all 4 tabs by **All Servers** or any individual server in one click, with graceful partial-outage resilience if one server goes offline.
 - **Zero-terminal HTTPS onboarding & strict TLS verification:**
-  - Paste your Proxmox API token (`user@realm!tokenid=secret`) directly inside the popup (`wl-paste` button included) — saved over stdin at `0600` in `~/.config/omarchy/prox-lens/credentials.json` (never stored in `shell.json`, never passed in command-line arguments).
-  - Plaintext `http://` is strictly refused. Supports system CAs, an optional `~/.config/omarchy/prox-lens/ca.pem`, or **1-click Trust-on-First-Use (TOFU) SHA-256 certificate pinning** right inside the setup banner for stock self-signed Proxmox certificates.
+  - Add or edit Proxmox servers right inside the popup with 1-click **Paste** (`wl-paste`) and **PVE Tokens** shortcut—saved over stdin at `0600` in `~/.config/omarchy/prox-lens/credentials.json` (never stored in `shell.json`, never passed in command-line arguments).
+  - Plaintext `http://` is strictly refused. Supports system CAs, an optional `~/.config/omarchy/prox-lens/ca.pem` (or per-server `ca-<id>.pem`), or **1-click Trust-on-First-Use (TOFU) SHA-256 certificate pinning** per server for stock self-signed Proxmox certificates.
 - **Guests tab (keyboard-first VMs & LXCs):**
   - Live fuzzy search across names, VMIDs, PVE tags, types, and nodes (`↑`/`↓` select, `Enter` console, `Esc` close), filter chips (`All` · `Running` · `Stopped` · `LXC` · `VM`), and automatic multi-node filter chips.
   - Shows live CPU %, RAM used/max, uptime, lock badges, and PVE tags.

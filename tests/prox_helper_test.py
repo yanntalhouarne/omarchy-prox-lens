@@ -87,17 +87,30 @@ class ProxHelperTest(unittest.TestCase):
         self.assertEqual(by_node["pve-main"]["pveVersion"], "PVE 8.3.2")
         self.assertEqual(by_node["pve-itx"]["runningGuests"], 1)
 
-    def test_creds_file_written_0600_and_never_exposes_secret(self) -> None:
+    def test_multi_server_creds_v1_migration_remove_and_merge(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             cpath = os.path.join(td, "credentials.json")
             capath = os.path.join(td, "ca.pem")
-            PH._write_creds(
-                {
-                    "host": "10.243.10.2",
-                    "port": 8006,
-                    "token": "proxlens@pve!bar=supersecretvalue12345",
-                    "pinnedFingerprint": "aa" * 32,
-                },
+            # Write two independent standalone servers at 0600
+            PH._write_servers(
+                [
+                    {
+                        "id": "pve-home",
+                        "label": "pve-home",
+                        "host": "10.243.10.2",
+                        "port": 8006,
+                        "token": "proxlens@pve!bar=supersecretvalue12345",
+                        "pinnedFingerprint": "aa" * 32,
+                    },
+                    {
+                        "id": "pve-itx",
+                        "label": "pve-itx",
+                        "host": "10.243.10.3",
+                        "port": 8006,
+                        "token": "proxlens@pve!itx=anothersecretvalue9999",
+                        "pinnedFingerprint": "bb" * 32,
+                    },
+                ],
                 creds_path=cpath,
             )
             mode = stat.S_IMODE(os.stat(cpath).st_mode)
@@ -105,9 +118,36 @@ class ProxHelperTest(unittest.TestCase):
 
             status = PH.cmd_config_status(creds_path=cpath, ca_path=capath)
             self.assertTrue(status["configured"])
-            self.assertEqual(status["tokenId"], "proxlens@pve!bar")
-            self.assertEqual(status["tlsMode"], "pinned")
+            self.assertEqual(len(status["servers"]), 2)
             self.assertNotIn("supersecretvalue12345", json.dumps(status))
+            self.assertNotIn("anothersecretvalue9999", json.dumps(status))
+
+            # Remove one server cleanly without dropping the other
+            rm = PH.cmd_remove_server("pve-itx", creds_path=cpath, ca_path=capath)
+            self.assertTrue(rm["ok"])
+            self.assertEqual([s["id"] for s in rm["servers"]], ["pve-home"])
+
+            # Verify merging two standalone servers that BOTH have node="pve" and vmid=100 produces unique IDs
+            p1 = PH.parse_cluster_resources(
+                [{"type": "node", "node": "pve", "status": "online", "cpu": 0.1, "maxcpu": 4, "mem": 100, "maxmem": 1000, "disk": 10, "maxdisk": 100},
+                 {"type": "lxc", "node": "pve", "vmid": 100, "name": "dns-a", "status": "running"}],
+                server_id="srv-a", server_label="Home", server_base_url="https://10.243.10.2:8006", server_host="10.243.10.2",
+            )
+            p2 = PH.parse_cluster_resources(
+                [{"type": "node", "node": "pve", "status": "online", "cpu": 0.2, "maxcpu": 4, "mem": 200, "maxmem": 1000, "disk": 20, "maxdisk": 100},
+                 {"type": "lxc", "node": "pve", "vmid": 100, "name": "dns-b", "status": "running"}],
+                server_id="srv-b", server_label="ITX", server_base_url="https://10.243.10.3:8006", server_host="10.243.10.3",
+            )
+            merged = PH.merge_server_snapshots([
+                {"meta": {"id": "srv-a", "label": "Home", "host": "10.243.10.2", "port": 8006, "baseUrl": "https://10.243.10.2:8006", "tokenId": "a", "tlsMode": "pinned", "connected": True}, "parsed": p1},
+                {"meta": {"id": "srv-b", "label": "ITX", "host": "10.243.10.3", "port": 8006, "baseUrl": "https://10.243.10.3:8006", "tokenId": "b", "tlsMode": "pinned", "connected": True}, "parsed": p2},
+                {"meta": {"id": "srv-c", "label": "Offsite", "host": "10.243.10.9", "port": 8006, "baseUrl": "https://10.243.10.9:8006", "tokenId": "c", "tlsMode": "pinned", "connected": False, "error": "timed out"}, "parsed": None},
+            ])
+            self.assertTrue(merged["ok"])
+            self.assertEqual(merged["cluster"]["serversTotal"], 3)
+            self.assertEqual(merged["cluster"]["serversOnline"], 2)
+            self.assertEqual(merged["alerts"]["offlineServers"], 1)
+            self.assertEqual(len({g["id"] for g in merged["guests"]}), 2)
 
             cleared = PH.cmd_clear_config(creds_path=cpath)
             self.assertTrue(cleared["ok"])

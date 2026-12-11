@@ -77,5 +77,13 @@
   "toast.sshOpened": "%1 への SSH を開きました",
   "error.clipboardEmpty": "クリップボードが空です",
   "error.invalidSnapName": "スナップショット名は英字で始める必要があります（英数字・_・-）",
-  "error.requestFailed": "Proxmox API リクエストに失敗しました"
+  "error.requestFailed": "Proxmox API リクエストに失敗しました",
+  "setup.labelPlaceholder": "名前 (例: pve-home)",
+  "setup.addServer": "サーバー追加",
+  "setup.editServer": "%1 を編集中",
+  "setup.editTooltip": "サーバー接続を編集",
+  "setup.removeTooltip": "サーバーを削除",
+  "servers.allChip": "すべて (%1)",
+  "toast.serverRemoved": "Proxmox サーバーを削除しました",
+  "header.serversSummary": "%1/%2 ゲスト · %3/%4 サーバー"
 }

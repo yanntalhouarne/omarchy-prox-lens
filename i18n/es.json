@@ -77,5 +77,13 @@
   "toast.sshOpened": "SSH abierto para %1",
   "error.clipboardEmpty": "El portapapeles está vacío",
   "error.invalidSnapName": "El nombre debe comenzar por letra (letras, dígitos, _ o -)",
-  "error.requestFailed": "Error en la solicitud a la API de Proxmox"
+  "error.requestFailed": "Error en la solicitud a la API de Proxmox",
+  "setup.labelPlaceholder": "Nombre (ej. pve-home)",
+  "setup.addServer": "Añadir servidor",
+  "setup.editServer": "Editando %1",
+  "setup.editTooltip": "Editar conexión del servidor",
+  "setup.removeTooltip": "Eliminar servidor",
+  "servers.allChip": "Todos (%1)",
+  "toast.serverRemoved": "Servidor Proxmox eliminado",
+  "header.serversSummary": "%1/%2 invitados · %3/%4 servidores"
 }

@@ -77,5 +77,13 @@
   "toast.sshOpened": "Åbnede SSH for %1",
   "error.clipboardEmpty": "Udklipsholderen er tom",
   "error.invalidSnapName": "Snapshot-navn skal starte med et bogstav (bogstaver, tal, _ eller -)",
-  "error.requestFailed": "Proxmox API-forespørgsel fejlede"
+  "error.requestFailed": "Proxmox API-forespørgsel fejlede",
+  "setup.labelPlaceholder": "Navn (f.eks. pve-home)",
+  "setup.addServer": "Tilføj server",
+  "setup.editServer": "Redigerer %1",
+  "setup.editTooltip": "Redigér serverforbindelse",
+  "setup.removeTooltip": "Fjern server",
+  "servers.allChip": "Alle (%1)",
+  "toast.serverRemoved": "Fjernede Proxmox-server",
+  "header.serversSummary": "%1/%2 gæster · %3/%4 servere"
 }

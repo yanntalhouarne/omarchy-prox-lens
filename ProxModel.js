@@ -158,16 +158,29 @@ function formatRelativeTime(unixSec, nowSec) {
   return Math.floor(diff / 86400) + "d ago"
 }
 
-function filterGuests(guests, query, statusFilter, nodeFilter) {
+function filterByServer(items, serverFilter) {
+  var list = toArray(items)
+  var sf = String(serverFilter || "all")
+  if (sf === "all") return list
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && String(list[i].serverId || "") === sf) out.push(list[i])
+  }
+  return out
+}
+
+function filterGuests(guests, query, statusFilter, nodeFilter, serverFilter) {
   var list = toArray(guests)
   var q = String(query || "").trim().toLowerCase()
   var sf = String(statusFilter || "all")
   var nf = String(nodeFilter || "all")
+  var svf = String(serverFilter || "all")
   var out = []
 
   for (var i = 0; i < list.length; i++) {
     var g = list[i]
     if (!g) continue
+    if (svf !== "all" && String(g.serverId || "") !== svf) continue
     if (sf === "running" && !g.running) continue
     if (sf === "stopped" && g.running) continue
     if (sf === "lxc" && g.type !== "lxc") continue
@@ -179,6 +192,7 @@ function filterGuests(guests, query, statusFilter, nodeFilter) {
         String(g.name || "") + " " +
         String(g.vmid || "") + " " +
         String(g.node || "") + " " +
+        String(g.serverLabel || "") + " " +
         String(g.type || "") + " " +
         tagStr
       ).toLowerCase()
@@ -189,13 +203,15 @@ function filterGuests(guests, query, statusFilter, nodeFilter) {
   return out
 }
 
-function filterTasks(tasks, filterMode) {
+function filterTasks(tasks, filterMode, serverFilter) {
   var list = toArray(tasks)
   var fm = String(filterMode || "all")
+  var svf = String(serverFilter || "all")
   var out = []
   for (var i = 0; i < list.length; i++) {
     var t = list[i]
     if (!t) continue
+    if (svf !== "all" && String(t.serverId || "") !== svf) continue
     if (fm === "running" && !t.running) continue
     if (fm === "errors" && (t.running || t.ok)) continue
     if (fm === "backups" && !t.isBackup) continue
@@ -209,7 +225,7 @@ function computeHealthState(configured, connected, alerts) {
   if (!connected) return "error"
   var a = alerts || {}
   if ((Number(a.offlineNodes) || 0) > 0) return "error"
-  if ((Number(a.failedBackups24h) || 0) > 0 || (Number(a.failedTasks24h) || 0) > 0 || (Number(a.highStorageCount) || 0) > 0) {
+  if ((Number(a.offlineServers) || 0) > 0 || (Number(a.failedBackups24h) || 0) > 0 || (Number(a.failedTasks24h) || 0) > 0 || (Number(a.highStorageCount) || 0) > 0) {
     return "warn"
   }
   return "ok"
@@ -230,6 +246,7 @@ function buildBarTooltip(configured, connected, cluster, alerts, host, labels) {
     lines.push(neutralizeMarkup(summary, 140))
     var a = alerts || {}
     var warns = []
+    if ((Number(a.offlineServers) || 0) > 0) warns.push(a.offlineServers + " server offline")
     if ((Number(a.offlineNodes) || 0) > 0) warns.push(a.offlineNodes + " node offline")
     if ((Number(a.failedBackups24h) || 0) > 0) warns.push(a.failedBackups24h + " backup failed")
     else if ((Number(a.failedTasks24h) || 0) > 0) warns.push(a.failedTasks24h + " task failed")
@@ -253,9 +270,25 @@ function buildDemoState() {
     tlsMode: "pinned",
     pinnedFingerprint: "4A:9C:1F:8B:22:0E:7D:61:55:B3:9A:04:C8:11:FE:32:7A:44:9B:C0:18:2D:6F:E1:3C:54:8A:90:12:D7:EE:05",
     tools: { ssh: true, terminal: true, wlCopy: true, wlPaste: true },
+    servers: [
+      {
+        id: "pve-home-8006", label: "pve-home", host: "10.243.10.2", port: 8006,
+        baseUrl: "https://10.243.10.2:8006", tokenId: "proxlens@pve!bar", tlsMode: "pinned",
+        connected: true, tlsUntrusted: false, error: "",
+        nodesOnline: 1, nodesTotal: 1, guestsRunning: 3, guestsTotal: 4
+      },
+      {
+        id: "pve-itx-8006", label: "pve-itx", host: "10.243.10.3", port: 8006,
+        baseUrl: "https://10.243.10.3:8006", tokenId: "proxlens@pve!itx", tlsMode: "pinned",
+        connected: true, tlsUntrusted: false, error: "",
+        nodesOnline: 1, nodesTotal: 1, guestsRunning: 2, guestsTotal: 2
+      }
+    ],
     cluster: {
-      name: "homelab-cluster",
+      name: "2 Proxmox servers",
       quorate: true,
+      serversTotal: 2,
+      serversOnline: 2,
       nodesTotal: 2,
       nodesOnline: 2,
       guestsTotal: 6,
@@ -263,13 +296,15 @@ function buildDemoState() {
     },
     nodes: [
       {
-        name: "pve-main", status: "online", online: true, ip: "10.243.10.2",
+        id: "pve-home-8006:pve-home", serverId: "pve-home-8006", serverLabel: "pve-home", serverBaseUrl: "https://10.243.10.2:8006", serverHost: "10.243.10.2",
+        name: "pve-home", status: "online", online: true, ip: "10.243.10.2",
         cpuPct: 24.6, maxCpu: 16, memUsed: 41200000000, memTotal: 68719476736, memPct: 60.0,
         diskUsed: 38000000000, diskTotal: 107374182400, diskPct: 35.4,
         uptime: 1842300, loadAvg: "1.42 1.28 1.19", pveVersion: "PVE 8.3.2",
         runningGuests: 3, stoppedGuests: 1
       },
       {
+        id: "pve-itx-8006:pve-itx", serverId: "pve-itx-8006", serverLabel: "pve-itx", serverBaseUrl: "https://10.243.10.3:8006", serverHost: "10.243.10.3",
         name: "pve-itx", status: "online", online: true, ip: "10.243.10.3",
         cpuPct: 11.2, maxCpu: 8, memUsed: 12400000000, memTotal: 34359738368, memPct: 36.1,
         diskUsed: 22000000000, diskTotal: 107374182400, diskPct: 20.5,
@@ -279,42 +314,48 @@ function buildDemoState() {
     ],
     guests: [
       {
-        id: "pve-main:lxc:101", vmid: 101, name: "caddy-proxy", type: "lxc", node: "pve-main",
+        id: "pve-home-8006:pve-home:lxc:101", serverId: "pve-home-8006", serverLabel: "pve-home", serverBaseUrl: "https://10.243.10.2:8006", serverHost: "10.243.10.2",
+        vmid: 101, name: "caddy-proxy", type: "lxc", node: "pve-home",
         status: "running", running: true, cpuPct: 1.8, maxCpu: 2,
         memUsed: 268435456, memTotal: 1073741824, memPct: 25.0,
         diskUsed: 1800000000, diskTotal: 8589934592, uptime: 1841200,
         tags: ["edge", "tls"], lock: ""
       },
       {
-        id: "pve-main:qemu:104", vmid: 104, name: "docker-prod", type: "qemu", node: "pve-main",
+        id: "pve-home-8006:pve-home:qemu:104", serverId: "pve-home-8006", serverLabel: "pve-home", serverBaseUrl: "https://10.243.10.2:8006", serverHost: "10.243.10.2",
+        vmid: 104, name: "docker-prod", type: "qemu", node: "pve-home",
         status: "running", running: true, cpuPct: 31.4, maxCpu: 8,
         memUsed: 13421772800, memTotal: 17179869184, memPct: 78.1,
         diskUsed: 64000000000, diskTotal: 128849018880, uptime: 1120400,
         tags: ["prod", "docker"], lock: ""
       },
       {
-        id: "pve-itx:lxc:112", vmid: 112, name: "hermes-lxc-itx", type: "lxc", node: "pve-itx",
+        id: "pve-itx-8006:pve-itx:lxc:112", serverId: "pve-itx-8006", serverLabel: "pve-itx", serverBaseUrl: "https://10.243.10.3:8006", serverHost: "10.243.10.3",
+        vmid: 112, name: "hermes-lxc-itx", type: "lxc", node: "pve-itx",
         status: "running", running: true, cpuPct: 4.2, maxCpu: 4,
         memUsed: 1610612736, memTotal: 4294967296, memPct: 37.5,
         diskUsed: 4200000000, diskTotal: 34359738368, uptime: 912300,
         tags: ["zerotier", "ai"], lock: ""
       },
       {
-        id: "pve-main:qemu:118", vmid: 118, name: "home-assistant", type: "qemu", node: "pve-main",
+        id: "pve-home-8006:pve-home:qemu:118", serverId: "pve-home-8006", serverLabel: "pve-home", serverBaseUrl: "https://10.243.10.2:8006", serverHost: "10.243.10.2",
+        vmid: 118, name: "home-assistant", type: "qemu", node: "pve-home",
         status: "running", running: true, cpuPct: 6.5, maxCpu: 4,
         memUsed: 3221225472, memTotal: 6442450944, memPct: 50.0,
         diskUsed: 19000000000, diskTotal: 68719476736, uptime: 1839000,
         tags: ["iot", "coap"], lock: ""
       },
       {
-        id: "pve-itx:lxc:120", vmid: 120, name: "postgres-lab", type: "lxc", node: "pve-itx",
+        id: "pve-itx-8006:pve-itx:lxc:120", serverId: "pve-itx-8006", serverLabel: "pve-itx", serverBaseUrl: "https://10.243.10.3:8006", serverHost: "10.243.10.3",
+        vmid: 120, name: "postgres-lab", type: "lxc", node: "pve-itx",
         status: "running", running: true, cpuPct: 3.1, maxCpu: 4,
         memUsed: 2415919104, memTotal: 8589934592, memPct: 28.1,
         diskUsed: 12000000000, diskTotal: 53687091200, uptime: 452000,
         tags: ["db"], lock: ""
       },
       {
-        id: "pve-main:qemu:130", vmid: 130, name: "win11-sandbox", type: "qemu", node: "pve-main",
+        id: "pve-home-8006:pve-home:qemu:130", serverId: "pve-home-8006", serverLabel: "pve-home", serverBaseUrl: "https://10.243.10.2:8006", serverHost: "10.243.10.2",
+        vmid: 130, name: "win11-sandbox", type: "qemu", node: "pve-home",
         status: "stopped", running: false, cpuPct: 0.0, maxCpu: 8,
         memUsed: 0, memTotal: 17179869184, memPct: 0.0,
         diskUsed: 48000000000, diskTotal: 128849018880, uptime: 0,
@@ -322,22 +363,23 @@ function buildDemoState() {
       }
     ],
     storage: [
-      { id: "pve-main:nvme-zfs", storage: "nvme-zfs", node: "pve-main", pluginType: "zfspool", content: "images,rootdir", status: "available", available: true, shared: false, used: 882000000000, total: 1000000000000, avail: 118000000000, pct: 88.2, highUsage: true },
-      { id: "shared:pbs-backups", storage: "pbs-backups", node: "Cluster", pluginType: "pbs", content: "backup", status: "available", available: true, shared: true, used: 2410000000000, total: 4000000000000, avail: 1590000000000, pct: 60.3, highUsage: false },
-      { id: "pve-itx:local-lvm", storage: "local-lvm", node: "pve-itx", pluginType: "lvmthin", content: "images,rootdir", status: "available", available: true, shared: false, used: 214000000000, total: 500000000000, avail: 286000000000, pct: 42.8, highUsage: false },
-      { id: "shared:nas-isos", storage: "nas-isos", node: "Cluster", pluginType: "nfs", content: "iso,vztmpl", status: "available", available: true, shared: true, used: 145000000000, total: 1000000000000, avail: 855000000000, pct: 14.5, highUsage: false }
+      { id: "pve-home-8006:pve-home:nvme-zfs", serverId: "pve-home-8006", serverLabel: "pve-home", storage: "nvme-zfs", node: "pve-home", pluginType: "zfspool", content: "images,rootdir", status: "available", available: true, shared: false, used: 882000000000, total: 1000000000000, avail: 118000000000, pct: 88.2, highUsage: true },
+      { id: "pve-home-8006:shared:pbs-backups", serverId: "pve-home-8006", serverLabel: "pve-home", storage: "pbs-backups", node: "Cluster", pluginType: "pbs", content: "backup", status: "available", available: true, shared: true, used: 2410000000000, total: 4000000000000, avail: 1590000000000, pct: 60.3, highUsage: false },
+      { id: "pve-itx-8006:pve-itx:local-lvm", serverId: "pve-itx-8006", serverLabel: "pve-itx", storage: "local-lvm", node: "pve-itx", pluginType: "lvmthin", content: "images,rootdir", status: "available", available: true, shared: false, used: 214000000000, total: 500000000000, avail: 286000000000, pct: 42.8, highUsage: false },
+      { id: "pve-itx-8006:shared:nas-isos", serverId: "pve-itx-8006", serverLabel: "pve-itx", storage: "nas-isos", node: "Cluster", pluginType: "nfs", content: "iso,vztmpl", status: "available", available: true, shared: true, used: 145000000000, total: 1000000000000, avail: 855000000000, pct: 14.5, highUsage: false }
     ],
     tasks: [
-      { upid: "UPID:pve-main:01", node: "pve-main", type: "vzdump", label: "Backup", vmid: "104", user: "root@pam", status: "OK", running: false, ok: true, isBackup: true, startTime: now - 3600, endTime: now - 3420, durationSec: 180 },
-      { upid: "UPID:pve-main:02", node: "pve-main", type: "vzdump", label: "Backup", vmid: "130", user: "root@pam", status: "ERROR: storage 'nvme-zfs' low space", running: false, ok: false, isBackup: true, startTime: now - 7200, endTime: now - 7165, durationSec: 35 },
-      { upid: "UPID:pve-itx:03", node: "pve-itx", type: "vzsnapshot", label: "LXC Snapshot", vmid: "112", user: "proxlens@pve!bar", status: "OK", running: false, ok: true, isBackup: false, startTime: now - 14400, endTime: now - 14392, durationSec: 8 },
-      { upid: "UPID:pve-main:04", node: "pve-main", type: "qmstart", label: "Start VM", vmid: "118", user: "proxlens@pve!bar", status: "OK", running: false, ok: true, isBackup: false, startTime: now - 28800, endTime: now - 28790, durationSec: 10 }
+      { upid: "UPID:pve-home:01", serverId: "pve-home-8006", serverLabel: "pve-home", node: "pve-home", type: "vzdump", label: "Backup", vmid: "104", user: "root@pam", status: "OK", running: false, ok: true, isBackup: true, startTime: now - 3600, endTime: now - 3420, durationSec: 180 },
+      { upid: "UPID:pve-home:02", serverId: "pve-home-8006", serverLabel: "pve-home", node: "pve-home", type: "vzdump", label: "Backup", vmid: "130", user: "root@pam", status: "ERROR: storage 'nvme-zfs' low space", running: false, ok: false, isBackup: true, startTime: now - 7200, endTime: now - 7165, durationSec: 35 },
+      { upid: "UPID:pve-itx:03", serverId: "pve-itx-8006", serverLabel: "pve-itx", node: "pve-itx", type: "vzsnapshot", label: "LXC Snapshot", vmid: "112", user: "proxlens@pve!itx", status: "OK", running: false, ok: true, isBackup: false, startTime: now - 14400, endTime: now - 14392, durationSec: 8 },
+      { upid: "UPID:pve-home:04", serverId: "pve-home-8006", serverLabel: "pve-home", node: "pve-home", type: "qmstart", label: "Start VM", vmid: "118", user: "proxlens@pve!bar", status: "OK", running: false, ok: true, isBackup: false, startTime: now - 28800, endTime: now - 28790, durationSec: 10 }
     ],
     snapshots: [
       { name: "pre-docker-upgrade", description: "Before Compose v2.32 update", snaptime: now - 14400, vmstate: false, parent: "clean-base" },
       { name: "clean-base", description: "Fresh Debian 12 + Docker setup", snaptime: now - 604800, vmstate: false, parent: "" }
     ],
     alerts: {
+      offlineServers: 0,
       offlineNodes: 0,
       failedTasks24h: 1,
       failedBackups24h: 1,

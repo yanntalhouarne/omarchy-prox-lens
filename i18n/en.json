@@ -77,5 +77,13 @@
   "toast.sshOpened": "Opened SSH for %1",
   "error.clipboardEmpty": "Clipboard is empty",
   "error.invalidSnapName": "Snapshot name must start with a letter (letters, digits, _ or -)",
-  "error.requestFailed": "Proxmox API request failed"
+  "error.requestFailed": "Proxmox API request failed",
+  "setup.labelPlaceholder": "Label (e.g. pve-home)",
+  "setup.addServer": "Add Server",
+  "setup.editServer": "Editing %1",
+  "setup.editTooltip": "Edit server connection",
+  "setup.removeTooltip": "Remove server",
+  "servers.allChip": "All (%1)",
+  "toast.serverRemoved": "Removed Proxmox server",
+  "header.serversSummary": "%1/%2 guests · %3/%4 servers"
 }

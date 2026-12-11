@@ -77,5 +77,13 @@
   "toast.sshOpened": "SSH für %1 geöffnet",
   "error.clipboardEmpty": "Zwischenablage ist leer",
   "error.invalidSnapName": "Snapshot-Name muss mit einem Buchstaben beginnen (Buchstaben, Ziffern, _ oder -)",
-  "error.requestFailed": "Proxmox API-Anfrage fehlgeschlagen"
+  "error.requestFailed": "Proxmox API-Anfrage fehlgeschlagen",
+  "setup.labelPlaceholder": "Name (z.B. pve-home)",
+  "setup.addServer": "Server hinzufügen",
+  "setup.editServer": "Bearbeite %1",
+  "setup.editTooltip": "Serververbindung bearbeiten",
+  "setup.removeTooltip": "Server entfernen",
+  "servers.allChip": "Alle (%1)",
+  "toast.serverRemoved": "Proxmox-Server entfernt",
+  "header.serversSummary": "%1/%2 Gäste · %3/%4 Server"
 }
