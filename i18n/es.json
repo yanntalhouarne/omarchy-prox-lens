@@ -85,5 +85,11 @@
   "setup.removeTooltip": "Eliminar servidor",
   "servers.allChip": "Todos (%1)",
   "toast.serverRemoved": "Servidor Proxmox eliminado",
-  "header.serversSummary": "%1/%2 invitados · %3/%4 servidores"
+  "header.serversSummary": "%1/%2 invitados · %3/%4 servidores",
+  "setup.scanNetwork": "Buscar",
+  "setup.scanning": "Buscando…",
+  "setup.scanTooltip": "Detectar servidores Proxmox VE en ZeroTier, Tailscale, NetBird, WireGuard y LAN",
+  "setup.discoveredTitle": "Servidores Proxmox detectados (clic para rellenar):",
+  "setup.scanNone": "No se encontraron servidores Proxmox en el puerto 8006. Ingresa el host abajo.",
+  "setup.addedBadge": "Añadido"
 }

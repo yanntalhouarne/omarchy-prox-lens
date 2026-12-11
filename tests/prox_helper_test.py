@@ -153,6 +153,52 @@ class ProxHelperTest(unittest.TestCase):
             self.assertTrue(cleared["ok"])
             self.assertFalse(os.path.exists(cpath))
 
+    def test_discovery_candidates_and_der_cn_extraction(self) -> None:
+        self_ips = {"10.243.219.151", "100.88.1.1", "10.0.0.175"}
+        neigh_json = json.dumps([
+            {"dst": "10.243.223.105", "dev": "ztrfygvgqj", "state": ["REACHABLE"]},
+            {"dst": "10.0.0.116", "dev": "wlP4p1s0", "state": ["STALE"]},
+            {"dst": "10.0.0.99", "dev": "wlP4p1s0", "state": ["FAILED"]},
+            {"dst": "10.243.219.151", "dev": "ztrfygvgqj", "state": ["REACHABLE"]},
+        ])
+        ts_json = json.dumps({
+            "Self": {"TailscaleIPs": ["100.88.1.1"]},
+            "Peer": {
+                "k1": {"HostName": "pve-ts", "DNSName": "pve-ts.tail.ts.net.", "Online": True, "TailscaleIPs": ["100.88.14.22"]},
+                "k2": {"HostName": "offline", "Online": False, "TailscaleIPs": ["100.88.14.99"]},
+            },
+        })
+        nb_json = json.dumps({
+            "netbirdIp": "100.64.0.2/16",
+            "peers": {"details": [
+                {"fqdn": "pve-nb.netbird.cloud", "netbirdIp": "100.64.0.9/32", "status": "Connected"},
+                {"fqdn": "down.netbird.cloud", "netbirdIp": "100.64.0.10", "status": "Disconnected"},
+            ]},
+        })
+        wg_json = json.dumps([
+            {"dst": "10.8.0.4/32", "dev": "wg0"},
+            {"dst": "10.8.0.0/24", "dev": "wg0"},
+        ])
+        cands = PH.parse_discovery_candidates(neigh_json, ts_json, nb_json, wg_json, self_ips, "10.0.0.50 pve-etc\n")
+        by_ip = {c["ip"]: c for c in cands}
+        self.assertEqual(by_ip["10.243.223.105"]["source"], "zerotier")
+        self.assertEqual(by_ip["100.88.14.22"]["source"], "tailscale")
+        self.assertEqual(by_ip["100.88.14.22"]["name"], "pve-ts")
+        self.assertEqual(by_ip["100.64.0.9"]["source"], "netbird")
+        self.assertEqual(by_ip["10.8.0.4"]["source"], "wireguard")
+        self.assertEqual(by_ip["10.0.0.116"]["source"], "lan")
+        self.assertEqual(by_ip["10.0.0.50"]["name"], "pve-etc")
+        self.assertNotIn("10.0.0.99", by_ip)
+        self.assertNotIn("10.243.219.151", by_ip)
+
+        # Synthetic DER fragment containing Issuer CA CN followed by leaf Subject CN
+        fake_der = (
+            b"\x06\x03\x55\x04\x03\x0c\x1dProxmox Virtual EnvironmentCA"
+            b"\x30\x10"
+            b"\x06\x03\x55\x04\x03\x0c\x09pve.condo"
+        )
+        self.assertEqual(PH._extract_cert_cn_der(fake_der), "pve.condo")
+
     def test_cli_config_status_and_invalid_guest_action_rejected(self) -> None:
         res = subprocess.run(
             [sys.executable, "-B", str(HELPER_PATH), "config-status"],

@@ -66,6 +66,12 @@ test("filterGuests, filterTasks, and computeHealthState work accurately", () => 
   assert.equal(M.filterTasks(demo.tasks, "errors", "all").length, 1)
   assert.equal(M.filterTasks(demo.tasks, "backups", "all").length, 2)
 
+  assert.equal(M.networkSourceLabel("zerotier"), "ZeroTier")
+  assert.equal(M.networkSourceLabel("tailscale"), "Tailscale")
+  assert.equal(M.networkSourceLabel("netbird"), "NetBird")
+  assert.equal(M.networkSourceLabel("wireguard"), "WireGuard")
+  assert.equal(M.networkSourceLabel("lan"), "LAN")
+
   assert.equal(M.computeHealthState(false, false, {}), "setup")
   assert.equal(M.computeHealthState(true, false, {}), "error")
   assert.equal(M.computeHealthState(true, true, { offlineServers: 1 }), "warn")

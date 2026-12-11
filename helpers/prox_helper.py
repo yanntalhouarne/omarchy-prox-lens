@@ -19,12 +19,14 @@ import concurrent.futures
 import hashlib
 import hmac
 import http.client
+import ipaddress
 import json
 import os
 import re
 import shutil
 import socket
 import ssl
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -666,6 +668,358 @@ def parse_cluster_resources(
     }
 
 
+def _extract_cert_cn_der(der: bytes) -> str:
+    """
+    Extract Subject CommonName (OID 2.5.4.3) from a DER-encoded X.509 certificate
+    using pure Python stdlib. Picks the last non-CA CN (leaf subject comes after issuer).
+    """
+    if not der:
+        return ""
+    oid = b"\x06\x03\x55\x04\x03"
+    pos = 0
+    cns: list[str] = []
+    while True:
+        idx = der.find(oid, pos)
+        if idx < 0:
+            break
+        pos = idx + len(oid)
+        if pos + 2 > len(der):
+            break
+        tag = der[pos]
+        length = der[pos + 1]
+        # UTF8String (0x0c), PrintableString (0x13), IA5String (0x16), TeletexString (0x14)
+        if tag in (0x0C, 0x13, 0x14, 0x16) and length < 128 and pos + 2 + length <= len(der):
+            val = der[pos + 2 : pos + 2 + length].decode("utf-8", "replace").strip()
+            if val:
+                cns.append(val)
+    for cn in reversed(cns):
+        if "proxmox virtual environment" not in cn.lower() and "ca" not in cn.lower():
+            return clean_text(cn, 64)
+    return clean_text(cns[-1], 64) if cns else ""
+
+
+def _probe_proxmox_endpoint(ip: str, port: int = 8006, timeout: float = 1.6) -> dict[str, Any] | None:
+    """
+    Probe TCP port 8006 over TLS and positively verify Proxmox VE (`pve-api-daemon`
+    HTTP Server header or Proxmox VE certificate). Zero credentials sent.
+    """
+    t0 = time.monotonic()
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    try:
+        with socket.create_connection((ip, port), timeout=timeout) as raw_sock:
+            raw_sock.settimeout(timeout)
+            with ctx.wrap_socket(raw_sock, server_hostname=ip) as tls_sock:
+                der = tls_sock.getpeercert(binary_form=True)
+                if not der:
+                    return None
+                fp = hashlib.sha256(der).hexdigest().lower()
+                is_pve_cert = b"Proxmox Virtual Environment" in der
+                tls_sock.sendall(
+                    f"HEAD / HTTP/1.1\r\nHost: {ip}:{port}\r\nConnection: close\r\n\r\n".encode("ascii", "ignore")
+                )
+                head = tls_sock.recv(1024).decode("latin1", "replace")
+                server_hdr = ""
+                for line in head.splitlines():
+                    if line.lower().startswith("server:"):
+                        server_hdr = clean_text(line.split(":", 1)[1], 64)
+                        break
+                if "pve-api-daemon" not in server_hdr.lower() and not is_pve_cert:
+                    return None
+                ms = max(1, int(round((time.monotonic() - t0) * 1000)))
+                cn = _extract_cert_cn_der(der)
+                return {
+                    "ip": ip,
+                    "port": port,
+                    "cn": cn,
+                    "serverHeader": server_hdr,
+                    "latencyMs": ms,
+                    "fingerprintHex": fp,
+                    "fingerprint": format_fingerprint(fp),
+                }
+    except OSError:
+        return None
+
+
+def _get_self_ips_and_wg() -> tuple[set[str], list[str]]:
+    self_ips: set[str] = {"127.0.0.1", "::1"}
+    wg_ifaces: list[str] = []
+    ip_bin = shutil.which("ip")
+    if not ip_bin:
+        return self_ips, wg_ifaces
+    try:
+        res = subprocess.run([ip_bin, "-j", "addr", "show"], capture_output=True, text=True, timeout=1.5, check=False)
+        if res.returncode == 0:
+            arr = json.loads(res.stdout or "[]")
+            if isinstance(arr, list):
+                for iface in arr:
+                    if not isinstance(iface, dict):
+                        continue
+                    iname = str(iface.get("ifname") or "")
+                    if iname.startswith("wg"):
+                        wg_ifaces.append(iname)
+                    for ai in iface.get("addr_info") or []:
+                        if isinstance(ai, dict) and ai.get("local"):
+                            self_ips.add(str(ai["local"]))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return self_ips, wg_ifaces
+
+
+def parse_discovery_candidates(
+    neigh_json: str,
+    ts_json: str,
+    nb_json: str,
+    wg_routes_json: str,
+    self_ips: set[str],
+    etc_hosts_text: str = "",
+) -> list[dict[str, str]]:
+    """
+    Pure candidate collector combining Tailscale/Headscale, NetBird, WireGuard,
+    ZeroTier (`zt*`), LAN neighbors, and `/etc/hosts` IPv4 targets.
+    """
+    by_ip: dict[str, dict[str, str]] = {}
+
+    def add_cand(ip_raw: str, name: str, source: str, priority: int) -> None:
+        ip_s = str(ip_raw or "").strip().split("/", 1)[0]
+        if not ip_s or ip_s in self_ips:
+            return
+        try:
+            addr = ipaddress.ip_address(ip_s)
+            if addr.version != 4 or addr.is_loopback or addr.is_multicast or addr.is_link_local or addr.is_unspecified:
+                return
+        except ValueError:
+            return
+        clean_name = clean_text(name, 48)
+        prev = by_ip.get(ip_s)
+        if prev is None or priority < int(prev["_prio"]):
+            by_ip[ip_s] = {
+                "ip": ip_s,
+                "name": clean_name or (prev["name"] if prev else ""),
+                "source": source,
+                "_prio": str(priority),
+            }
+        elif clean_name and not prev["name"]:
+            prev["name"] = clean_name
+
+    # 1. Tailscale / Headscale online peers
+    try:
+        ts_obj = json.loads(ts_json or "{}")
+        if isinstance(ts_obj, dict):
+            self_ts = set()
+            self_obj = ts_obj.get("Self")
+            if isinstance(self_obj, dict):
+                for sip in self_obj.get("TailscaleIPs") or []:
+                    self_ts.add(str(sip))
+            peers = ts_obj.get("Peer") or {}
+            if isinstance(peers, dict):
+                for p in peers.values():
+                    if not isinstance(p, dict) or not p.get("Online"):
+                        continue
+                    ips = [str(x) for x in (p.get("TailscaleIPs") or []) if ":" not in str(x)]
+                    if not ips or ips[0] in self_ts:
+                        continue
+                    dns_short = str(p.get("DNSName") or "").strip(".").split(".", 1)[0]
+                    add_cand(ips[0], dns_short or str(p.get("HostName") or ""), "tailscale", 1)
+    except ValueError:
+        pass
+
+    # 2. NetBird connected peers
+    try:
+        nb_obj = json.loads(nb_json or "{}")
+        if isinstance(nb_obj, dict):
+            self_nb = str(nb_obj.get("netbirdIp") or "").split("/", 1)[0]
+            details = (nb_obj.get("peers") or {}).get("details") or []
+            if isinstance(details, list):
+                for p in details:
+                    if not isinstance(p, dict) or str(p.get("status", "")).lower() != "connected":
+                        continue
+                    nip = str(p.get("netbirdIp") or "").split("/", 1)[0]
+                    if not nip or nip == self_nb:
+                        continue
+                    fqdn = str(p.get("fqdn") or "").strip(".").split(".", 1)[0]
+                    add_cand(nip, fqdn, "netbird", 1)
+    except ValueError:
+        pass
+
+    # 3. WireGuard /32 peer routes
+    try:
+        wgr = json.loads(wg_routes_json or "[]")
+        if isinstance(wgr, list):
+            for r in wgr:
+                if not isinstance(r, dict):
+                    continue
+                if not str(r.get("dev") or "").startswith("wg"):
+                    continue
+                dst = str(r.get("dst") or "").strip()
+                if "/" in dst:
+                    host_p, pfx = dst.split("/", 1)
+                    if pfx != "32":
+                        continue
+                    dst = host_p
+                add_cand(dst, "", "wireguard", 2)
+    except ValueError:
+        pass
+
+    # 4. ZeroTier (`zt*`) and LAN kernel neighbor table
+    try:
+        neigh = json.loads(neigh_json or "[]")
+        if isinstance(neigh, list):
+            for entry in neigh:
+                if not isinstance(entry, dict):
+                    continue
+                dst = str(entry.get("dst") or "").strip()
+                dev = str(entry.get("dev") or "").strip()
+                states = {str(x).upper() for x in (entry.get("state") or [])}
+                if "FAILED" in states or "INCOMPLETE" in states:
+                    continue
+                is_zt = dev.startswith("zt")
+                add_cand(dst, "", "zerotier" if is_zt else "lan", 2 if is_zt else 3)
+    except ValueError:
+        pass
+
+    # 5. Local /etc/hosts entries (named LAN/VPN hosts)
+    for line in (etc_hosts_text or "").splitlines():
+        line = line.split("#", 1)[0].strip()
+        parts = line.split()
+        if len(parts) >= 2:
+            ip_s = parts[0]
+            hname = parts[1]
+            if not hname.lower().startswith("localhost"):
+                add_cand(ip_s, hname, "lan", 4)
+
+    out = []
+    for rec in by_ip.values():
+        rec.pop("_prio", None)
+        out.append(rec)
+    return out[:64]
+
+
+def cmd_discover_servers(creds_path: str = CREDS_PATH) -> dict[str, Any]:
+    """
+    On-demand Proxmox VE auto-discovery across ZeroTier, Tailscale/Headscale,
+    NetBird, WireGuard, Avahi/LAN, and /etc/hosts. Positively verifies port 8006
+    serves `pve-api-daemon` without sending any credentials.
+    """
+    self_ips, wg_ifaces = _get_self_ips_and_wg()
+    ip_bin = shutil.which("ip")
+    neigh_raw = ""
+    wg_raw = ""
+    ts_raw = ""
+    nb_raw = ""
+
+    if ip_bin:
+        try:
+            r = subprocess.run([ip_bin, "-j", "neigh", "show"], capture_output=True, text=True, timeout=1.5, check=False)
+            if r.returncode == 0:
+                neigh_raw = r.stdout
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if wg_ifaces:
+            try:
+                r = subprocess.run([ip_bin, "-j", "route", "show"], capture_output=True, text=True, timeout=1.5, check=False)
+                if r.returncode == 0:
+                    wg_raw = r.stdout
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    ts_bin = shutil.which("tailscale")
+    if ts_bin:
+        try:
+            r = subprocess.run([ts_bin, "status", "--json"], capture_output=True, text=True, timeout=2.0, check=False)
+            if r.returncode == 0:
+                ts_raw = r.stdout
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    nb_bin = shutil.which("netbird")
+    if nb_bin:
+        try:
+            r = subprocess.run([nb_bin, "status", "--json"], capture_output=True, text=True, timeout=2.0, check=False)
+            if r.returncode == 0:
+                nb_raw = r.stdout
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    etc_hosts = ""
+    try:
+        with open("/etc/hosts", "r", encoding="utf-8", errors="replace") as fh:
+            etc_hosts = fh.read(32768)
+    except OSError:
+        pass
+
+    candidates = parse_discovery_candidates(neigh_raw, ts_raw, nb_raw, wg_raw, self_ips, etc_hosts)
+
+    # Also merge Avahi mDNS LAN hosts (`_ssh._tcp` / `_https._tcp`)
+    avahi_bin = shutil.which("avahi-browse")
+    if avahi_bin:
+        seen_ips = {c["ip"] for c in candidates}
+        for svc in ("_https._tcp", "_ssh._tcp"):
+            try:
+                r = subprocess.run([avahi_bin, "-tpr", svc], capture_output=True, text=True, timeout=1.4, check=False)
+                if r.returncode == 0:
+                    for line in r.stdout.splitlines():
+                        parts = line.split(";")
+                        if len(parts) >= 9 and parts[0] == "=" and parts[2] == "IPv4":
+                            aip = parts[7].strip()
+                            ahost = parts[6].strip().removesuffix(".local")
+                            if aip and aip not in self_ips and aip not in seen_ips:
+                                seen_ips.add(aip)
+                                candidates.append({"ip": aip, "name": clean_text(ahost, 48), "source": "lan"})
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    existing_servers = _read_servers(creds_path)
+    configured_hosts = {(s["host"].lower(), int(s["port"])) for s in existing_servers}
+    configured_pins = {s.get("pinnedFingerprint", "") for s in existing_servers if s.get("pinnedFingerprint")}
+    found: list[dict[str, Any]] = []
+    if candidates:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=20) as ex:
+            futs = {
+                ex.submit(
+                    _probe_proxmox_endpoint,
+                    c["ip"],
+                    8006,
+                    2.0 if c["source"] in ("zerotier", "tailscale", "netbird", "wireguard") else 1.0,
+                ): c
+                for c in candidates
+            }
+            for fut in concurrent.futures.as_completed(futs):
+                c = futs[fut]
+                try:
+                    pr = fut.result()
+                except Exception:
+                    pr = None
+                if not pr:
+                    continue
+                label = c["name"] or pr["cn"] or c["ip"]
+                is_added = (
+                    (pr["ip"].lower(), pr["port"]) in configured_hosts
+                    or (bool(pr["fingerprintHex"]) and pr["fingerprintHex"] in configured_pins)
+                )
+                found.append({
+                    "ip": pr["ip"],
+                    "port": pr["port"],
+                    "label": clean_text(label, 40),
+                    "cn": pr["cn"],
+                    "source": c["source"],
+                    "latencyMs": pr["latencyMs"],
+                    "fingerprintHex": pr["fingerprintHex"],
+                    "fingerprint": pr["fingerprint"],
+                    "alreadyConfigured": is_added,
+                })
+
+    src_rank = {"zerotier": 0, "tailscale": 1, "netbird": 2, "wireguard": 3, "lan": 4}
+    found.sort(key=lambda x: (
+        1 if x["alreadyConfigured"] else 0,
+        src_rank.get(x["source"], 5),
+        x["label"].lower(),
+        x["ip"],
+    ))
+    return {"ok": True, "servers": found, "scanned": len(candidates)}
+
+
 def _public_server_meta(srv: dict[str, Any], ca_path: str = CA_PATH) -> dict[str, Any]:
     pin = srv.get("pinnedFingerprint", "")
     return {
@@ -1201,6 +1555,7 @@ def main(argv: list[str]) -> int:
     sub.add_parser("config-status")
     sub.add_parser("save-config")
     sub.add_parser("clear-config")
+    sub.add_parser("discover-servers")
 
     p_rm = sub.add_parser("remove-server")
     p_rm.add_argument("--server-id", required=True)
@@ -1253,6 +1608,9 @@ def main(argv: list[str]) -> int:
         return 0
     if args.cmd == "clear-config":
         emit(cmd_clear_config())
+        return 0
+    if args.cmd == "discover-servers":
+        emit(cmd_discover_servers())
         return 0
     if args.cmd == "inspect-cert":
         host, port, err = parse_host_input(f"{args.host}:{args.port}" if ":" not in args.host else args.host)

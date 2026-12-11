@@ -158,6 +158,14 @@ function formatRelativeTime(unixSec, nowSec) {
   return Math.floor(diff / 86400) + "d ago"
 }
 
+function networkSourceLabel(source) {
+  if (source === "zerotier") return "ZeroTier"
+  if (source === "tailscale") return "Tailscale"
+  if (source === "netbird") return "NetBird"
+  if (source === "wireguard") return "WireGuard"
+  return "LAN"
+}
+
 function filterByServer(items, serverFilter) {
   var list = toArray(items)
   var sf = String(serverFilter || "all")

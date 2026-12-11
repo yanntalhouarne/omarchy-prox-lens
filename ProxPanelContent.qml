@@ -44,6 +44,9 @@ Item {
 
   property bool loadingSnapshot: false
   property bool savingConfig: false
+  property bool scanningServers: false
+  property bool scanDone: false
+  property var discoveredServers: []
   property bool busyAction: false
   property string pastedToken: ""
 
@@ -76,6 +79,7 @@ Item {
   signal openTokensPageRequested(string hostInput)
   signal saveConfigRequested(string serverId, string labelInput, string hostInput, string tokenInput, string pinHex)
   signal removeServerRequested(string serverId)
+  signal discoverServersRequested()
   signal clearConfigRequested()
   signal pasteTokenRequested()
   signal openGuestConsoleRequested(var guest, bool preferWeb)
@@ -578,6 +582,21 @@ Item {
             }
 
             Button {
+              text: popup.scanningServers ? strings.t("setup.scanning") : strings.t("setup.scanNetwork")
+              iconText: "󰛳"
+              iconSpinning: popup.scanningServers
+              fontSize: Math.max(9, Style.font.caption - 1)
+              iconSize: Math.max(9, Style.font.caption - 1)
+              bordered: true
+              tooltipText: Model.neutralizeMarkup(strings.t("setup.scanTooltip"), 96)
+              horizontalPadding: Style.space(6)
+              verticalPadding: Style.space(2)
+              foreground: popup.accent
+              accent: popup.accent
+              onClicked: popup.discoverServersRequested()
+            }
+
+            Button {
               text: strings.t("setup.openTokens")
               iconText: "󰏌"
               fontSize: Math.max(9, Style.font.caption - 1)
@@ -666,6 +685,118 @@ Item {
                     onClicked: {
                       if (popup.editingServerId === srvRow.modelData.id) popup._clearServerForm()
                       popup.removeServerRequested(srvRow.modelData.id)
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // Auto-discovered Proxmox VE servers (click any to auto-fill Label + Host)
+          Column {
+            visible: popup.scanningServers || Model.toArray(popup.discoveredServers).length > 0 || popup.scanDone
+            width: parent.width
+            spacing: Style.space(4)
+
+            PlainText {
+              visible: Model.toArray(popup.discoveredServers).length > 0
+              text: strings.t("setup.discoveredTitle")
+              color: popup.accent
+              font.family: Style.font.family
+              font.pixelSize: Math.max(9, Style.font.caption - 1)
+              font.bold: true
+            }
+
+            PlainText {
+              visible: !popup.scanningServers && popup.scanDone && Model.toArray(popup.discoveredServers).length === 0
+              text: strings.t("setup.scanNone")
+              color: popup.muted
+              font.family: Style.font.family
+              font.pixelSize: Math.max(9, Style.font.caption - 1)
+            }
+
+            Flow {
+              visible: Model.toArray(popup.discoveredServers).length > 0
+              width: parent.width
+              spacing: Style.space(4)
+
+              Repeater {
+                model: Model.toArray(popup.discoveredServers).slice(0, 8)
+                delegate: Rectangle {
+                  id: discChip
+                  required property var modelData
+                  readonly property bool isHot: discHover.hovered
+                  radius: Style.space(4)
+                  implicitWidth: discRow.implicitWidth + Style.space(12)
+                  implicitHeight: Style.space(22)
+                  color: discChip.modelData.alreadyConfigured
+                    ? Qt.rgba(popup.okCol.r, popup.okCol.g, popup.okCol.b, 0.10)
+                    : (isHot ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.24) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.05))
+                  border.width: Style.spacing.hairline
+                  border.color: discChip.modelData.alreadyConfigured
+                    ? Qt.rgba(popup.okCol.r, popup.okCol.g, popup.okCol.b, 0.40)
+                    : (isHot ? popup.accent : popup.cardBorder)
+
+                  HoverHandler { id: discHover }
+
+                  Row {
+                    id: discRow
+                    anchors.centerIn: parent
+                    spacing: Style.space(4)
+                    PlainText {
+                      text: discChip.modelData.alreadyConfigured ? "󰄬" : "󰐕"
+                      color: discChip.modelData.alreadyConfigured ? popup.okCol : popup.accent
+                      font.family: Style.font.family
+                      font.pixelSize: Math.max(9, Style.font.caption - 1)
+                      anchors.verticalCenter: parent.verticalCenter
+                    }
+                    PlainText {
+                      text: discChip.modelData.label
+                      color: popup.fg
+                      font.family: Style.font.family
+                      font.pixelSize: Math.max(9, Style.font.caption - 1)
+                      font.bold: true
+                      anchors.verticalCenter: parent.verticalCenter
+                    }
+                    PlainText {
+                      text: Model.networkSourceLabel(discChip.modelData.source)
+                      color: discChip.modelData.source === "lan" ? popup.muted : popup.accent
+                      font.family: Style.font.family
+                      font.pixelSize: Math.max(8, Style.font.caption - 2)
+                      font.bold: true
+                      anchors.verticalCenter: parent.verticalCenter
+                    }
+                    PlainText {
+                      text: discChip.modelData.ip + " · " + discChip.modelData.latencyMs + "ms"
+                      color: popup.muted
+                      font.family: Style.font.family
+                      font.pixelSize: Math.max(8, Style.font.caption - 2)
+                      anchors.verticalCenter: parent.verticalCenter
+                    }
+                    PlainText {
+                      visible: Boolean(discChip.modelData.alreadyConfigured)
+                      text: strings.t("setup.addedBadge")
+                      color: popup.okCol
+                      font.family: Style.font.family
+                      font.pixelSize: Math.max(8, Style.font.caption - 2)
+                      font.bold: true
+                      anchors.verticalCenter: parent.verticalCenter
+                    }
+                  }
+
+                  MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                      popup.editingServerId = ""
+                      popup.editingServerLabel = ""
+                      popup.editingServerTokenId = ""
+                      labelInput.text = String(discChip.modelData.label || "")
+                      hostInput.text = discChip.modelData.port && discChip.modelData.port !== 8006
+                        ? (discChip.modelData.ip + ":" + discChip.modelData.port)
+                        : String(discChip.modelData.ip || "")
+                      tokenInput.text = ""
+                      Qt.callLater(function() { tokenInput.forceActiveFocus() })
                     }
                   }
                 }

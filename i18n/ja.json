@@ -85,5 +85,11 @@
   "setup.removeTooltip": "サーバーを削除",
   "servers.allChip": "すべて (%1)",
   "toast.serverRemoved": "Proxmox サーバーを削除しました",
-  "header.serversSummary": "%1/%2 ゲスト · %3/%4 サーバー"
+  "header.serversSummary": "%1/%2 ゲスト · %3/%4 サーバー",
+  "setup.scanNetwork": "スキャン",
+  "setup.scanning": "検索中…",
+  "setup.scanTooltip": "ZeroTier・Tailscale・NetBird・WireGuard・LAN 上の Proxmox VE を自動検出",
+  "setup.discoveredTitle": "検出された Proxmox サーバー（クリックで入力）:",
+  "setup.scanNone": "ポート 8006 で Proxmox サーバーが見つかりません。下に手動入力してください。",
+  "setup.addedBadge": "追加済み"
 }

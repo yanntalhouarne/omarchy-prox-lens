@@ -85,5 +85,11 @@
   "setup.removeTooltip": "Fjern server",
   "servers.allChip": "Alle (%1)",
   "toast.serverRemoved": "Fjernede Proxmox-server",
-  "header.serversSummary": "%1/%2 gæster · %3/%4 servere"
+  "header.serversSummary": "%1/%2 gæster · %3/%4 servere",
+  "setup.scanNetwork": "Scan",
+  "setup.scanning": "Scanner…",
+  "setup.scanTooltip": "Find Proxmox VE-servere på ZeroTier, Tailscale, NetBird, WireGuard og LAN",
+  "setup.discoveredTitle": "Fundne Proxmox-servere (klik for at udfylde):",
+  "setup.scanNone": "Ingen Proxmox-servere fundet på port 8006. Indtast vært manuelt nedenfor.",
+  "setup.addedBadge": "Tilføjet"
 }

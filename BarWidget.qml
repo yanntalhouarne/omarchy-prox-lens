@@ -52,6 +52,9 @@ BarWidget {
 
   property bool loadingSnapshot: false
   property bool savingConfig: false
+  property bool scanningServers: false
+  property bool scanDone: false
+  property var discoveredServers: []
   property bool busyAction: false
   property string pastedToken: ""
 
@@ -176,6 +179,14 @@ BarWidget {
     clearProc.buf = ""
     clearProc.command = ["python3", "-B", helperPath, "clear-config"]
     clearProc.running = true
+  }
+
+  function discoverServers() {
+    if (demoMode || discoverProc.running) return
+    scanningServers = true
+    discoverProc.buf = ""
+    discoverProc.command = ["python3", "-B", helperPath, "discover-servers"]
+    discoverProc.running = true
   }
 
   function pasteTokenFromClipboard() {
@@ -325,6 +336,7 @@ BarWidget {
   onPopupOpenChanged: {
     if (popupOpen) {
       refreshSnapshot(true)
+      if (!configured && !scanDone && !demoMode) discoverServers()
     } else {
       snapshotGuest = null
     }
@@ -453,6 +465,7 @@ BarWidget {
           var lbl = srv.label || (d.pveVersion ? ("PVE " + d.pveVersion) : root.host)
           root._showToast(strings.t("toast.connected").arg(lbl), false)
           root.refreshSnapshot(true)
+          if (Model.toArray(root.discoveredServers).length > 0) root.discoverServers()
         } else {
           root.tlsUntrusted = Boolean(d && d.tlsUntrusted)
           root.pendingServerId = String((d && d.id) || "")
@@ -481,6 +494,7 @@ BarWidget {
           root.serversList = d.servers || []
           root.configured = Boolean(d.configured)
           root._showToast(strings.t("toast.serverRemoved"), false)
+          if (Model.toArray(root.discoveredServers).length > 0) root.discoverServers()
           if (root.configured) root.refreshSnapshot(true)
           else {
             root.connected = false
@@ -519,6 +533,20 @@ BarWidget {
       root.tasksList = []
       root.snapshotGuest = null
       root._showToast(strings.t("toast.disconnected"), false)
+    }
+  }
+
+  Process {
+    id: discoverProc
+    property string buf: ""
+    stdout: SplitParser { onRead: function(line) { discoverProc.buf += line } }
+    onExited: function() {
+      root.scanningServers = false
+      root.scanDone = true
+      try {
+        var d = JSON.parse(discoverProc.buf || "{}")
+        if (d && d.ok) root.discoveredServers = d.servers || []
+      } catch (e) {}
     }
   }
 
@@ -756,6 +784,9 @@ BarWidget {
       alertsInfo: root.effectiveAlerts
       loadingSnapshot: root.loadingSnapshot
       savingConfig: root.savingConfig
+      scanningServers: root.scanningServers
+      scanDone: root.scanDone
+      discoveredServers: root.discoveredServers
       busyAction: root.busyAction
       pastedToken: root.pastedToken
       snapshotGuest: root.snapshotGuest
@@ -772,6 +803,7 @@ BarWidget {
       onOpenTokensPageRequested: function(h) { root.openTokensPage(h) }
       onSaveConfigRequested: function(sid, lbl, h, t, p) { root.saveConfig(sid, lbl, h, t, p) }
       onRemoveServerRequested: function(sid) { root.removeServer(sid) }
+      onDiscoverServersRequested: root.discoverServers()
       onClearConfigRequested: root.clearConfig()
       onPasteTokenRequested: root.pasteTokenFromClipboard()
       onOpenGuestConsoleRequested: function(g, web) { root.openGuestConsole(g, web) }

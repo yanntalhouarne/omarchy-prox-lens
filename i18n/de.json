@@ -85,5 +85,11 @@
   "setup.removeTooltip": "Server entfernen",
   "servers.allChip": "Alle (%1)",
   "toast.serverRemoved": "Proxmox-Server entfernt",
-  "header.serversSummary": "%1/%2 Gäste · %3/%4 Server"
+  "header.serversSummary": "%1/%2 Gäste · %3/%4 Server",
+  "setup.scanNetwork": "Scannen",
+  "setup.scanning": "Suche…",
+  "setup.scanTooltip": "Proxmox VE-Server auf ZeroTier, Tailscale, NetBird, WireGuard & LAN suchen",
+  "setup.discoveredTitle": "Gefundene Proxmox-Server (klicken zum Ausfüllen):",
+  "setup.scanNone": "Keine Proxmox-Server auf Port 8006 gefunden. Host unten manuell eingeben.",
+  "setup.addedBadge": "Hinzugefügt"
 }
