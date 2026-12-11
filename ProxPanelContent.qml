@@ -130,7 +130,8 @@ Item {
     editingServerTokenId = ""
     labelInput.text = ""
     hostInput.text = ""
-    tokenInput.text = ""
+    tokenIdInput.text = ""
+    tokenSecretInput.text = ""
   }
 
   function _loadServerForEdit(srv) {
@@ -140,8 +141,19 @@ Item {
     editingServerTokenId = String(srv.tokenId || "")
     labelInput.text = String(srv.label || "")
     hostInput.text = srv.port && srv.port !== 8006 ? (srv.host + ":" + srv.port) : String(srv.host || "")
-    tokenInput.text = ""
+    tokenIdInput.text = String(srv.tokenId || "")
+    tokenSecretInput.text = ""
     Qt.callLater(function() { hostInput.forceActiveFocus() })
+  }
+
+  function _combinedTokenValue() {
+    var tid = tokenIdInput.text.trim()
+    var sec = tokenSecretInput.text.trim()
+    if (!sec) return ""
+    if (sec.toLowerCase().indexOf("pveapitoken=") === 0) sec = sec.slice(12).trim()
+    if (sec.indexOf("=") !== -1 && sec.indexOf("!") !== -1) return sec
+    if (tid) return tid + "=" + sec
+    return sec
   }
 
   function _cardRadius() {
@@ -189,8 +201,20 @@ Item {
 
   onPastedTokenChanged: {
     if (pastedToken !== "") {
-      tokenInput.text = pastedToken
-      tokenInput.forceActiveFocus()
+      var val = pastedToken.trim()
+      if (val.toLowerCase().indexOf("pveapitoken=") === 0) val = val.slice(12).trim()
+      var eq = val.indexOf("=")
+      if (eq > 0 && val.indexOf("!") > 0 && val.indexOf("!") < eq) {
+        tokenIdInput.text = val.slice(0, eq).trim()
+        tokenSecretInput.text = val.slice(eq + 1).trim()
+        tokenSecretInput.forceActiveFocus()
+      } else if (val.indexOf("!") > 0 && val.indexOf("@") > 0 && eq === -1) {
+        tokenIdInput.text = val
+        tokenSecretInput.forceActiveFocus()
+      } else {
+        tokenSecretInput.text = val
+        tokenSecretInput.forceActiveFocus()
+      }
     }
   }
 
@@ -273,7 +297,7 @@ Item {
           popup.closeRequested()
         }
         event.accepted = true
-      } else if (!searchInput.activeFocus && !labelInput.activeFocus && !hostInput.activeFocus && !tokenInput.activeFocus && !snapNameInput.activeFocus && !snapDescInput.activeFocus) {
+      } else if (!searchInput.activeFocus && !labelInput.activeFocus && !hostInput.activeFocus && !tokenIdInput.activeFocus && !tokenSecretInput.activeFocus && !snapNameInput.activeFocus && !snapDescInput.activeFocus) {
         if (event.key === Qt.Key_1) { popup.tabSelected("guests"); event.accepted = true }
         else if (event.key === Qt.Key_2) { popup.tabSelected("nodes"); event.accepted = true }
         else if (event.key === Qt.Key_3) { popup.tabSelected("storage"); event.accepted = true }
@@ -750,8 +774,11 @@ Item {
                       hostInput.text = discChip.modelData.port && discChip.modelData.port !== 8006
                         ? (discChip.modelData.ip + ":" + discChip.modelData.port)
                         : String(discChip.modelData.ip || "")
-                      tokenInput.text = ""
-                      Qt.callLater(function() { tokenInput.forceActiveFocus() })
+                      tokenSecretInput.text = ""
+                      Qt.callLater(function() {
+                        if (tokenIdInput.text.trim() === "") tokenIdInput.forceActiveFocus()
+                        else tokenSecretInput.forceActiveFocus()
+                      })
                     }
                   }
 
@@ -899,15 +926,63 @@ Item {
                 font.family: Style.font.family
                 font.pixelSize: Style.font.caption
                 clip: true
-                onAccepted: tokenInput.forceActiveFocus()
+                onAccepted: tokenIdInput.forceActiveFocus()
               }
             }
           }
 
-          // Token input + Paste + Add/Connect
+          // Token ID + Secret UUID + Paste + Add/Connect (matches Proxmox API Token dialog 1:1)
           RowLayout {
             width: parent.width
             spacing: Style.space(5)
+
+            Rectangle {
+              Layout.preferredWidth: Style.space(160)
+              implicitHeight: Style.space(26)
+              radius: Math.max(2, popup._cardRadius() - 2)
+              color: popup.inputBg
+              border.width: Style.spacing.hairline
+              border.color: tokenIdInput.activeFocus ? popup.accent : popup.cardBorder
+
+              PlainText {
+                visible: tokenIdInput.text === ""
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.left: parent.left
+                anchors.leftMargin: Style.space(7)
+                text: strings.t("setup.tokenIdPlaceholder")
+                color: popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+              }
+
+              TextInput {
+                id: tokenIdInput
+                anchors.fill: parent
+                leftPadding: Style.space(7)
+                rightPadding: Style.space(7)
+                verticalAlignment: TextInput.AlignVCenter
+                selectByMouse: true
+                activeFocusOnPress: true
+                maximumLength: 80
+                color: popup.fg
+                selectionColor: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.35)
+                selectedTextColor: popup.fg
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                clip: true
+                onTextChanged: {
+                  var eq = text.indexOf("=")
+                  if (eq > 0 && text.indexOf("!") > 0 && text.indexOf("!") < eq) {
+                    var left = text.slice(0, eq).trim()
+                    var right = text.slice(eq + 1).trim()
+                    if (left.toLowerCase().indexOf("pveapitoken=") === 0) left = left.slice(12).trim()
+                    tokenIdInput.text = left
+                    tokenSecretInput.text = right
+                  }
+                }
+                onAccepted: tokenSecretInput.forceActiveFocus()
+              }
+            }
 
             Rectangle {
               Layout.fillWidth: true
@@ -915,24 +990,24 @@ Item {
               radius: Math.max(2, popup._cardRadius() - 2)
               color: popup.inputBg
               border.width: Style.spacing.hairline
-              border.color: tokenInput.activeFocus ? popup.accent : popup.cardBorder
+              border.color: tokenSecretInput.activeFocus ? popup.accent : popup.cardBorder
 
               PlainText {
-                visible: tokenInput.text === ""
+                visible: tokenSecretInput.text === ""
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.left: parent.left
-                anchors.leftMargin: Style.space(8)
-                text: popup.editingServerTokenId ? (popup.editingServerTokenId + "=••••••••") : strings.t("setup.tokenPlaceholder")
+                anchors.leftMargin: Style.space(7)
+                text: popup.editingServerTokenId ? "••••••••" : strings.t("setup.secretPlaceholder")
                 color: popup.muted
                 font.family: Style.font.family
                 font.pixelSize: Style.font.caption
               }
 
               TextInput {
-                id: tokenInput
+                id: tokenSecretInput
                 anchors.fill: parent
-                leftPadding: Style.space(8)
-                rightPadding: Style.space(8)
+                leftPadding: Style.space(7)
+                rightPadding: Style.space(7)
                 verticalAlignment: TextInput.AlignVCenter
                 echoMode: TextInput.Password
                 selectByMouse: true
@@ -945,7 +1020,7 @@ Item {
                 clip: true
                 onAccepted: {
                   if (!popup.savingConfig) {
-                    popup.saveConfigRequested(popup.editingServerId, labelInput.text.trim(), hostInput.text.trim(), tokenInput.text.trim(), "")
+                    popup.saveConfigRequested(popup.editingServerId, labelInput.text.trim(), hostInput.text.trim(), popup._combinedTokenValue(), "")
                   }
                 }
               }
@@ -975,7 +1050,7 @@ Item {
               accent: popup.accent
               onClicked: {
                 if (!popup.savingConfig) {
-                  popup.saveConfigRequested(popup.editingServerId, labelInput.text.trim(), hostInput.text.trim(), tokenInput.text.trim(), "")
+                  popup.saveConfigRequested(popup.editingServerId, labelInput.text.trim(), hostInput.text.trim(), popup._combinedTokenValue(), "")
                 }
               }
             }
@@ -1026,7 +1101,7 @@ Item {
                       var sid = popup.editingServerId || popup.pendingServerId
                       var lbl = labelInput.text.trim() || popup.pendingServerLabel
                       var hst = hostInput.text.trim() || popup.pendingServerHost
-                      popup.saveConfigRequested(sid, lbl, hst, tokenInput.text.trim(), popup.pendingFingerprintHex)
+                      popup.saveConfigRequested(sid, lbl, hst, popup._combinedTokenValue(), popup.pendingFingerprintHex)
                     }
                   }
                 }

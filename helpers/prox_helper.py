@@ -1087,7 +1087,7 @@ def cmd_save_config(creds_path: str = CREDS_PATH, ca_path: str = CA_PATH) -> dic
     if not is_valid_pve_token(tok_raw):
         return {
             "ok": False,
-            "error": "Token must look like user@pam!tokenid=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+            "error": "Enter both Token ID (e.g. root@pam!proxlens) and Secret UUID.",
         }
 
     label_in = clean_text(payload.get("label") or (existing["label"] if existing else "") or "", 40)

@@ -92,5 +92,7 @@
   "setup.discoveredTitle": "Gefundene Proxmox-Server (klicken zum Ausfüllen):",
   "setup.scanNone": "Keine Proxmox-Server auf Port 8006 gefunden. Host unten manuell eingeben.",
   "setup.addedBadge": "Hinzugefügt",
-  "setup.openServerWeb": "%1 Proxmox Web-UI öffnen"
+  "setup.openServerWeb": "%1 Proxmox Web-UI öffnen",
+  "setup.tokenIdPlaceholder": "root@pam!proxlens",
+  "setup.secretPlaceholder": "Secret-UUID…"
 }

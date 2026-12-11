@@ -92,5 +92,7 @@
   "setup.discoveredTitle": "Servidores Proxmox encontrados (clique para preencher):",
   "setup.scanNone": "Nenhum servidor Proxmox encontrado na porta 8006. Informe o host abaixo.",
   "setup.addedBadge": "Adicionado",
-  "setup.openServerWeb": "Abrir Web UI do Proxmox em %1"
+  "setup.openServerWeb": "Abrir Web UI do Proxmox em %1",
+  "setup.tokenIdPlaceholder": "root@pam!proxlens",
+  "setup.secretPlaceholder": "UUID secreto…"
 }

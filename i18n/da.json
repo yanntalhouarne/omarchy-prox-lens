@@ -92,5 +92,7 @@
   "setup.discoveredTitle": "Fundne Proxmox-servere (klik for at udfylde):",
   "setup.scanNone": "Ingen Proxmox-servere fundet på port 8006. Indtast vært manuelt nedenfor.",
   "setup.addedBadge": "Tilføjet",
-  "setup.openServerWeb": "Åbn %1 Proxmox Web-UI"
+  "setup.openServerWeb": "Åbn %1 Proxmox Web-UI",
+  "setup.tokenIdPlaceholder": "root@pam!proxlens",
+  "setup.secretPlaceholder": "Hemmelig UUID…"
 }
