@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.yanntalhouarne.prox-lens",
+  "name": "ProxLens",
+  "version": "1.0.0",
+  "author": "Yann Talhouarne",
+  "license": "MIT",
+  "description": "Proxmox VE cockpit for Omarchy: live VMs/LXCs, nodes, storage & backup alerts, inline snapshots, guarded power actions, and 1-click consoles",
+  "homepage": "https://github.com/yanntalhouarne/omarchy-prox-lens",
+  "repository": "https://github.com/yanntalhouarne/omarchy-prox-lens",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "ProxLens",
+    "description": "Monitor Proxmox VE nodes, VMs, LXCs, storage pools, and backup tasks with 1-click TLS certificate pinning, inline snapshots, guarded power controls, and SSH/noVNC consoles",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  },
+  "settings": {
+    "defaults": {
+      "refreshIntervalSec": 20,
+      "showBarStats": true,
+      "readOnlyMode": false,
+      "sshUser": "root",
+      "storageWarnPct": 85
+    },
+    "schema": [
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Background poll interval (seconds)",
+        "description": "How often ProxLens refreshes cluster health and alert indicators while closed.",
+        "defaultValue": 20,
+        "min": 10,
+        "max": 120
+      },
+      {
+        "key": "showBarStats",
+        "type": "boolean",
+        "label": "Show running guest count in bar",
+        "description": "Display a compact running/total guest count pill beside the ProxLens icon on horizontal bars.",
+        "defaultValue": true
+      },
+      {
+        "key": "readOnlyMode",
+        "type": "boolean",
+        "label": "Read-only UI mode",
+        "description": "Hide start, shutdown, reboot, stop, and snapshot write controls for monitoring-only usage.",
+        "defaultValue": false
+      },
+      {
+        "key": "sshUser",
+        "type": "string",
+        "label": "SSH username for node & pct consoles",
+        "description": "Username used when opening a node SSH shell or container pct enter session in your terminal.",
+        "defaultValue": "root"
+      },
+      {
+        "key": "storageWarnPct",
+        "type": "integer",
+        "label": "Storage alert threshold (%)",
+        "description": "Highlight datastores and surface a bar warning once usage exceeds this percentage.",
+        "defaultValue": 85,
+        "min": 50,
+        "max": 98
+      }
+    ]
+  }
+}

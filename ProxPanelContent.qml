@@ -1,0 +1,1979 @@
+import QtQuick
+import QtQuick.Layouts
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+import "ProxModel.js" as Model
+
+// 4-tab Proxmox VE dashboard hosted inside KeyboardPanel:
+//   1. Guests  — keyboard-first VM/LXC search, live CPU/RAM, 1-click consoles, inline snapshots, guarded power actions
+//   2. Nodes   — cluster quorum, per-node CPU/RAM/RootFS/load gauges, 1-click node SSH & Web UI
+//   3. Storage — ZFS/LVM/NFS/PBS datastore usage bars with configurable high-usage warning alerts
+//   4. Tasks   — cluster task & backup feed with Running / Errors / Backups filters
+Item {
+  id: popup
+
+  required property var strings
+  property bool open: false
+  property string activeTab: "guests"
+  property bool configured: false
+  property bool connected: false
+  property string host: ""
+  property int port: 8006
+  property string baseUrl: ""
+  property string tokenId: ""
+  property string tlsMode: "system-ca"
+  property string pinnedFingerprint: ""
+  property bool tlsUntrusted: false
+  property string pendingFingerprint: ""
+  property string pendingFingerprintHex: ""
+  property string lastError: ""
+  property bool readOnlyMode: false
+  property int storageWarnPct: 85
+
+  property var clusterInfo: ({ name: "Proxmox VE", quorate: true, nodesTotal: 0, nodesOnline: 0, guestsTotal: 0, guestsRunning: 0 })
+  property var nodesList: []
+  property var guestsList: []
+  property var storageList: []
+  property var tasksList: []
+  property var alertsInfo: ({ offlineNodes: 0, failedTasks24h: 0, failedBackups24h: 0, highStorageCount: 0 })
+
+  property bool loadingSnapshot: false
+  property bool savingConfig: false
+  property bool busyAction: false
+  property string pastedToken: ""
+
+  property var snapshotGuest: null
+  property bool loadingSnapshots: false
+  property bool busySnapshot: false
+  property var guestSnapshots: []
+
+  property string toastText: ""
+  property bool toastIsError: false
+
+  // Local view state
+  property string searchQuery: ""
+  property string guestFilter: "all" // "all" | "running" | "stopped" | "lxc" | "qemu"
+  property string nodeFilter: "all"
+  property string taskFilter: "all"  // "all" | "running" | "errors" | "backups"
+  property int selectedIndex: 0
+  property bool showSetup: false
+  property string armedActionKey: ""  // e.g. "pve-main:qemu:104:shutdown"
+  property string armedSnapKey: ""    // e.g. "rollback:clean-base" or "delete:clean-base"
+
+  signal tabSelected(string tab)
+  signal closeRequested()
+  signal refreshRequested()
+  signal openWebUiRequested(string hashPath)
+  signal openTokensPageRequested(string hostInput)
+  signal saveConfigRequested(string hostInput, string tokenInput, string pinHex)
+  signal clearConfigRequested()
+  signal pasteTokenRequested()
+  signal openGuestConsoleRequested(var guest, bool preferWeb)
+  signal guestActionRequested(var guest, string action)
+  signal openSnapshotsRequested(var guest)
+  signal closeSnapshotsRequested()
+  signal snapshotOpRequested(string op, string snapName, string description)
+  signal openNodeSshRequested(var node)
+
+  implicitWidth: Style.space(544)
+  implicitHeight: mainCol.implicitHeight
+  readonly property alias defaultFocusTarget: keySink
+
+  readonly property color fg: Commons.Color.popups.text
+  readonly property color muted: Commons.Color.muted
+  readonly property color accent: Commons.Color.accent
+  readonly property color warnCol: Commons.Color.warning
+  readonly property color critCol: Commons.Color.urgent
+  readonly property color okCol: "#34d399"
+  readonly property color cardBg: Qt.rgba(fg.r, fg.g, fg.b, 0.04)
+  readonly property color cardBorder: Qt.rgba(fg.r, fg.g, fg.b, 0.11)
+  readonly property color inputBg: Qt.rgba(fg.r, fg.g, fg.b, 0.06)
+
+  readonly property var filteredGuests: Model.filterGuests(guestsList, searchQuery, guestFilter, nodeFilter)
+  readonly property var filteredTasks: Model.filterTasks(tasksList, taskFilter)
+  readonly property bool setupVisible: showSetup || !configured || tlsUntrusted
+  readonly property int failedTasks24h: (alertsInfo && Number(alertsInfo.failedTasks24h)) ? Number(alertsInfo.failedTasks24h) : 0
+  readonly property int highStorageCount: (alertsInfo && Number(alertsInfo.highStorageCount)) ? Number(alertsInfo.highStorageCount) : 0
+
+  readonly property var nodeFilterChips: {
+    var ns = Model.toArray(nodesList)
+    if (ns.length <= 1) return []
+    var out = [{ id: "all", label: strings.t("guests.filterAll") }]
+    for (var i = 0; i < ns.length; i++) {
+      if (ns[i] && ns[i].name) out.push({ id: String(ns[i].name), label: String(ns[i].name) })
+    }
+    return out
+  }
+
+  function _cardRadius() {
+    var cr = Style.cornerRadius
+    if (cr <= 0) return Style.space(4)
+    return Math.min(cr, Style.space(8))
+  }
+
+  function _usageColor(pct) {
+    if (pct >= popup.storageWarnPct) return popup.critCol
+    if (pct >= Math.max(60, popup.storageWarnPct - 12)) return popup.warnCol
+    return popup.accent
+  }
+
+  function _armAction(key, callback) {
+    if (armedActionKey === key) {
+      armedActionKey = ""
+      armTimer.stop()
+      callback()
+    } else {
+      armedActionKey = key
+      armTimer.restart()
+    }
+  }
+
+  function _armSnap(key, callback) {
+    if (armedSnapKey === key) {
+      armedSnapKey = ""
+      armTimer.stop()
+      callback()
+    } else {
+      armedSnapKey = key
+      armTimer.restart()
+    }
+  }
+
+  Timer {
+    id: armTimer
+    interval: 6000
+    onTriggered: {
+      popup.armedActionKey = ""
+      popup.armedSnapKey = ""
+    }
+  }
+
+  onPastedTokenChanged: {
+    if (pastedToken !== "") {
+      tokenInput.text = pastedToken
+      tokenInput.forceActiveFocus()
+    }
+  }
+
+  onHostChanged: {
+    if (host && hostInput.text === "") {
+      hostInput.text = port && port !== 8006 ? (host + ":" + port) : host
+    }
+  }
+
+  onSavingConfigChanged: {
+    if (!savingConfig && configured && connected && !tlsUntrusted) {
+      tokenInput.text = ""
+      showSetup = false
+    }
+  }
+
+  onFilteredGuestsChanged: {
+    if (selectedIndex >= filteredGuests.length) selectedIndex = Math.max(0, filteredGuests.length - 1)
+  }
+
+  onOpenChanged: {
+    if (open) {
+      selectedIndex = 0
+      armedActionKey = ""
+      armedSnapKey = ""
+      if (host && hostInput.text === "") {
+        hostInput.text = port && port !== 8006 ? (host + ":" + port) : host
+      }
+      Qt.callLater(function() {
+        if (!popup.open) return
+        if (popup.setupVisible) {
+          hostInput.forceActiveFocus()
+        } else if (popup.activeTab === "guests" && popup.snapshotGuest === null) {
+          searchInput.forceActiveFocus()
+        } else {
+          keySink.forceActiveFocus()
+        }
+      })
+    } else {
+      showSetup = false
+      searchQuery = ""
+      armedActionKey = ""
+      armedSnapKey = ""
+    }
+  }
+
+  onActiveTabChanged: {
+    armedActionKey = ""
+    armedSnapKey = ""
+    if (open && activeTab === "guests" && !setupVisible && snapshotGuest === null) {
+      Qt.callLater(function() {
+        if (popup.open && popup.activeTab === "guests") searchInput.forceActiveFocus()
+      })
+    }
+  }
+
+  Item {
+    id: keySink
+    width: parent.width
+    height: mainCol.implicitHeight
+    focus: popup.open
+
+    Keys.onPressed: function(event) {
+      if (event.key === Qt.Key_Escape) {
+        if (popup.snapshotGuest !== null) {
+          popup.closeSnapshotsRequested()
+        } else if (popup.showSetup && popup.configured) {
+          popup.showSetup = false
+        } else if (popup.searchQuery !== "") {
+          popup.searchQuery = ""
+        } else {
+          popup.closeRequested()
+        }
+        event.accepted = true
+      } else if (!searchInput.activeFocus && !hostInput.activeFocus && !tokenInput.activeFocus && !snapNameInput.activeFocus && !snapDescInput.activeFocus) {
+        if (event.key === Qt.Key_1) { popup.tabSelected("guests"); event.accepted = true }
+        else if (event.key === Qt.Key_2) { popup.tabSelected("nodes"); event.accepted = true }
+        else if (event.key === Qt.Key_3) { popup.tabSelected("storage"); event.accepted = true }
+        else if (event.key === Qt.Key_4) { popup.tabSelected("tasks"); event.accepted = true }
+        else if (event.key === Qt.Key_R) { popup.refreshRequested(); event.accepted = true }
+      }
+    }
+
+    Column {
+      id: mainCol
+      width: parent.width
+      spacing: Style.space(8)
+
+      // ===================== HEADER =====================
+      RowLayout {
+        width: parent.width
+        spacing: Style.space(6)
+
+        Column {
+          Layout.fillWidth: true
+          spacing: Style.space(1)
+
+          Row {
+            spacing: Style.space(6)
+            ProxLensIcon {
+              width: Math.max(15, Math.round(Style.font.subtitle + 1))
+              height: width
+              iconColor: popup.connected ? popup.accent : popup.fg
+              anchors.verticalCenter: parent.verticalCenter
+            }
+            PlainText {
+              text: strings.t("plugin.name")
+              color: popup.fg
+              font.family: Style.font.family
+              font.pixelSize: Style.font.subtitle
+              font.bold: true
+              anchors.verticalCenter: parent.verticalCenter
+            }
+          }
+
+          PlainText {
+            text: {
+              if (!popup.configured) return strings.t("header.unconfigured")
+              if (!popup.connected) return strings.t("header.unreachable")
+              var c = popup.clusterInfo || {}
+              return strings.t("header.summary")
+                .arg(Number(c.guestsRunning) || 0)
+                .arg(Number(c.guestsTotal) || 0)
+                .arg(Number(c.nodesOnline) || 0)
+                .arg(Number(c.nodesTotal) || 0)
+            }
+            color: !popup.configured ? popup.muted : (popup.connected ? popup.accent : popup.critCol)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            elide: Text.ElideRight
+          }
+        }
+
+        // 4-tab switcher
+        Rectangle {
+          radius: popup._cardRadius()
+          color: popup.cardBg
+          border.width: Style.spacing.hairline
+          border.color: popup.cardBorder
+          implicitWidth: tabRow.implicitWidth + Style.space(4)
+          implicitHeight: Style.space(26)
+
+          Row {
+            id: tabRow
+            anchors.centerIn: parent
+            spacing: Style.space(2)
+
+            Repeater {
+              model: [
+                { id: "guests",  glyph: "󰒍", label: strings.t("tab.guests"),  badge: 0 },
+                { id: "nodes",   glyph: "󰣀", label: strings.t("tab.nodes"),   badge: 0 },
+                { id: "storage", glyph: "󰋊", label: strings.t("tab.storage"), badge: popup.highStorageCount },
+                { id: "tasks",   glyph: "󰋚", label: strings.t("tab.tasks"),   badge: popup.failedTasks24h }
+              ]
+              delegate: Rectangle {
+                id: tabBtn
+                required property var modelData
+                readonly property bool isCurrent: popup.activeTab === modelData.id
+                readonly property bool isHot: tabHover.hovered
+                radius: Math.max(1, popup._cardRadius() - 2)
+                implicitWidth: tabLbl.implicitWidth + Style.space(10)
+                implicitHeight: Style.space(22)
+                color: isCurrent
+                  ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.24)
+                  : (isHot ? Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.08) : "transparent")
+                border.width: isCurrent ? Style.spacing.hairline : 0
+                border.color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.55)
+
+                HoverHandler { id: tabHover }
+
+                Row {
+                  id: tabLbl
+                  anchors.centerIn: parent
+                  spacing: Style.space(4)
+                  PlainText {
+                    text: tabBtn.modelData.glyph
+                    color: tabBtn.isCurrent ? popup.accent : popup.muted
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+                  PlainText {
+                    text: tabBtn.modelData.label
+                    color: tabBtn.isCurrent ? popup.fg : popup.muted
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    font.bold: tabBtn.isCurrent
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+                  Rectangle {
+                    visible: (tabBtn.modelData.badge || 0) > 0
+                    width: Style.space(6)
+                    height: Style.space(6)
+                    radius: width / 2
+                    color: tabBtn.modelData.id === "tasks" ? popup.critCol : popup.warnCol
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+                }
+
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: popup.tabSelected(tabBtn.modelData.id)
+                }
+              }
+            }
+          }
+        }
+
+        Button {
+          iconText: "󰑐"
+          iconSpinning: popup.loadingSnapshot
+          iconSize: Style.font.bodySmall
+          tooltipText: Model.neutralizeMarkup(strings.t("action.refresh"), 64)
+          horizontalPadding: Style.space(5)
+          verticalPadding: Style.space(4)
+          foreground: popup.muted
+          onClicked: popup.refreshRequested()
+        }
+
+        Button {
+          visible: popup.baseUrl !== ""
+          iconText: "󰖟"
+          iconSize: Style.font.bodySmall
+          tooltipText: Model.neutralizeMarkup(strings.t("action.webUi"), 64)
+          horizontalPadding: Style.space(5)
+          verticalPadding: Style.space(4)
+          foreground: popup.muted
+          onClicked: popup.openWebUiRequested("")
+        }
+
+        Button {
+          iconText: popup.configured && !popup.tlsUntrusted ? "󰌋" : "󰒓"
+          iconSize: Style.font.bodySmall
+          selected: popup.showSetup
+          tooltipText: Model.neutralizeMarkup(strings.t("action.setupTooltip"), 80)
+          horizontalPadding: Style.space(5)
+          verticalPadding: Style.space(4)
+          foreground: popup.tlsUntrusted ? popup.warnCol : (popup.configured ? popup.okCol : popup.accent)
+          accent: popup.accent
+          onClicked: popup.showSetup = !popup.showSetup
+        }
+      }
+
+      // ===================== COLLAPSIBLE API & TLS PINNING SETUP =====================
+      Rectangle {
+        visible: popup.setupVisible
+        width: parent.width
+        implicitHeight: visible ? setupCol.implicitHeight + Style.space(14) : 0
+        radius: popup._cardRadius()
+        color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.09)
+        border.width: Style.spacing.hairline
+        border.color: popup.tlsUntrusted
+          ? Qt.rgba(popup.warnCol.r, popup.warnCol.g, popup.warnCol.b, 0.65)
+          : Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.40)
+
+        Column {
+          id: setupCol
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: Style.space(8)
+          spacing: Style.space(6)
+
+          RowLayout {
+            width: parent.width
+            spacing: Style.space(6)
+
+            PlainText {
+              text: strings.t("setup.title")
+              color: popup.fg
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              font.bold: true
+              Layout.fillWidth: true
+              elide: Text.ElideRight
+            }
+
+            Button {
+              text: strings.t("setup.openTokens")
+              iconText: "󰏌"
+              fontSize: Math.max(9, Style.font.caption - 1)
+              iconSize: Math.max(9, Style.font.caption - 1)
+              horizontalPadding: Style.space(6)
+              verticalPadding: Style.space(2)
+              foreground: popup.accent
+              onClicked: popup.openTokensPageRequested(hostInput.text.trim())
+            }
+
+            Button {
+              visible: popup.configured
+              text: strings.t("action.forget")
+              fontSize: Math.max(9, Style.font.caption - 1)
+              horizontalPadding: Style.space(6)
+              verticalPadding: Style.space(2)
+              foreground: popup.critCol
+              onClicked: popup.clearConfigRequested()
+            }
+          }
+
+          // Host input row
+          RowLayout {
+            width: parent.width
+            spacing: Style.space(6)
+
+            Rectangle {
+              Layout.fillWidth: true
+              implicitHeight: Style.space(26)
+              radius: Math.max(2, popup._cardRadius() - 2)
+              color: popup.inputBg
+              border.width: Style.spacing.hairline
+              border.color: hostInput.activeFocus ? popup.accent : popup.cardBorder
+
+              PlainText {
+                visible: hostInput.text === ""
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.left: parent.left
+                anchors.leftMargin: Style.space(8)
+                text: strings.t("setup.hostPlaceholder")
+                color: popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+              }
+
+              TextInput {
+                id: hostInput
+                anchors.fill: parent
+                leftPadding: Style.space(8)
+                rightPadding: Style.space(8)
+                verticalAlignment: TextInput.AlignVCenter
+                selectByMouse: true
+                activeFocusOnPress: true
+                color: popup.fg
+                selectionColor: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.35)
+                selectedTextColor: popup.fg
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                clip: true
+                onAccepted: tokenInput.forceActiveFocus()
+              }
+            }
+
+            PlainText {
+              visible: popup.configured && popup.tokenId !== "" && !popup.tlsUntrusted
+              text: "󰄬 " + strings.t("setup.tlsTrusted").arg(popup.tlsMode)
+              color: popup.okCol
+              font.family: Style.font.family
+              font.pixelSize: Math.max(9, Style.font.caption - 1)
+            }
+          }
+
+          // Token input + Paste + Connect
+          RowLayout {
+            width: parent.width
+            spacing: Style.space(5)
+
+            Rectangle {
+              Layout.fillWidth: true
+              implicitHeight: Style.space(26)
+              radius: Math.max(2, popup._cardRadius() - 2)
+              color: popup.inputBg
+              border.width: Style.spacing.hairline
+              border.color: tokenInput.activeFocus ? popup.accent : popup.cardBorder
+
+              PlainText {
+                visible: tokenInput.text === ""
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.left: parent.left
+                anchors.leftMargin: Style.space(8)
+                text: popup.tokenId ? (popup.tokenId + "=••••••••") : strings.t("setup.tokenPlaceholder")
+                color: popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+              }
+
+              TextInput {
+                id: tokenInput
+                anchors.fill: parent
+                leftPadding: Style.space(8)
+                rightPadding: Style.space(8)
+                verticalAlignment: TextInput.AlignVCenter
+                echoMode: TextInput.Password
+                selectByMouse: true
+                activeFocusOnPress: true
+                color: popup.fg
+                selectionColor: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.35)
+                selectedTextColor: popup.fg
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                clip: true
+                onAccepted: {
+                  if (!popup.savingConfig) {
+                    popup.saveConfigRequested(hostInput.text.trim(), tokenInput.text.trim(), "")
+                  }
+                }
+              }
+            }
+
+            Button {
+              text: strings.t("action.paste")
+              iconText: "󰅌"
+              fontSize: Style.font.caption
+              iconSize: Style.font.caption
+              bordered: true
+              tooltipText: Model.neutralizeMarkup(strings.t("action.pasteTooltip"), 64)
+              horizontalPadding: Style.space(7)
+              verticalPadding: Style.space(3)
+              foreground: popup.fg
+              accent: popup.accent
+              onClicked: popup.pasteTokenRequested()
+            }
+
+            Button {
+              text: popup.savingConfig ? "…" : strings.t("action.save")
+              fontSize: Style.font.caption
+              bordered: true
+              horizontalPadding: Style.space(10)
+              verticalPadding: Style.space(3)
+              foreground: popup.fg
+              accent: popup.accent
+              onClicked: {
+                if (!popup.savingConfig) {
+                  popup.saveConfigRequested(hostInput.text.trim(), tokenInput.text.trim(), "")
+                }
+              }
+            }
+          }
+
+          // 1-Click TOFU TLS Fingerprint Pinning Card (shown when stock self-signed Proxmox cert is detected)
+          Rectangle {
+            visible: popup.tlsUntrusted && popup.pendingFingerprint !== ""
+            width: parent.width
+            implicitHeight: visible ? pinCol.implicitHeight + Style.space(10) : 0
+            radius: Math.max(2, popup._cardRadius() - 2)
+            color: Qt.rgba(popup.warnCol.r, popup.warnCol.g, popup.warnCol.b, 0.12)
+            border.width: Style.spacing.hairline
+            border.color: Qt.rgba(popup.warnCol.r, popup.warnCol.g, popup.warnCol.b, 0.50)
+
+            Column {
+              id: pinCol
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.top: parent.top
+              anchors.margins: Style.space(6)
+              spacing: Style.space(4)
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(6)
+                PlainText {
+                  text: "󰀦  " + strings.t("setup.tlsPinPrompt")
+                  color: popup.warnCol
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                  Layout.fillWidth: true
+                  elide: Text.ElideRight
+                }
+                Button {
+                  text: popup.savingConfig ? "…" : strings.t("setup.trustAndPin")
+                  iconText: "󰄬"
+                  fontSize: Style.font.caption
+                  iconSize: Style.font.caption
+                  bordered: true
+                  horizontalPadding: Style.space(8)
+                  verticalPadding: Style.space(2)
+                  foreground: popup.warnCol
+                  accent: popup.warnCol
+                  onClicked: {
+                    if (!popup.savingConfig) {
+                      popup.saveConfigRequested(hostInput.text.trim(), tokenInput.text.trim(), popup.pendingFingerprintHex)
+                    }
+                  }
+                }
+              }
+
+              PlainText {
+                width: parent.width
+                wrapMode: Text.WrapAnywhere
+                text: "SHA-256: " + popup.pendingFingerprint
+                color: popup.fg
+                font.family: Style.font.family
+                font.pixelSize: Math.max(9, Style.font.caption - 1)
+              }
+            }
+          }
+
+          PlainText {
+            visible: popup.lastError !== "" && !popup.tlsUntrusted
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: popup.lastError
+            color: popup.critCol
+            font.family: Style.font.family
+            font.pixelSize: Math.max(9, Style.font.caption - 1)
+          }
+
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: strings.t("setup.hint")
+            color: popup.muted
+            font.family: Style.font.family
+            font.pixelSize: Math.max(9, Style.font.caption - 1)
+          }
+        }
+      }
+
+      // ===================== INLINE SNAPSHOTS DRAWER =====================
+      Rectangle {
+        visible: popup.snapshotGuest !== null
+        width: parent.width
+        implicitHeight: visible ? snapCol.implicitHeight + Style.space(14) : 0
+        radius: popup._cardRadius()
+        color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.08)
+        border.width: Style.spacing.hairline
+        border.color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.45)
+
+        Column {
+          id: snapCol
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: Style.space(8)
+          spacing: Style.space(6)
+
+          RowLayout {
+            width: parent.width
+            spacing: Style.space(6)
+            PlainText {
+              text: "󰁯"
+              color: popup.accent
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+            }
+            PlainText {
+              text: popup.snapshotGuest
+                ? strings.t("snapshots.title").arg(popup.snapshotGuest.name).arg(popup.snapshotGuest.vmid)
+                : ""
+              color: popup.fg
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              font.bold: true
+              Layout.fillWidth: true
+              elide: Text.ElideRight
+            }
+            Button {
+              iconText: "󰅖"
+              iconSize: Style.font.caption
+              horizontalPadding: Style.space(4)
+              verticalPadding: Style.space(2)
+              foreground: popup.muted
+              onClicked: popup.closeSnapshotsRequested()
+            }
+          }
+
+          // Create Snapshot bar (hidden in read-only mode)
+          RowLayout {
+            visible: !popup.readOnlyMode
+            width: parent.width
+            spacing: Style.space(5)
+
+            Rectangle {
+              Layout.preferredWidth: Style.space(150)
+              implicitHeight: Style.space(25)
+              radius: Math.max(2, popup._cardRadius() - 2)
+              color: popup.inputBg
+              border.width: Style.spacing.hairline
+              border.color: snapNameInput.activeFocus ? popup.accent : popup.cardBorder
+              PlainText {
+                visible: snapNameInput.text === ""
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.left: parent.left
+                anchors.leftMargin: Style.space(7)
+                text: strings.t("snapshots.namePlaceholder")
+                color: popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+              }
+              TextInput {
+                id: snapNameInput
+                anchors.fill: parent
+                leftPadding: Style.space(7)
+                rightPadding: Style.space(7)
+                verticalAlignment: TextInput.AlignVCenter
+                selectByMouse: true
+                activeFocusOnPress: true
+                maximumLength: 40
+                color: popup.fg
+                selectionColor: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.35)
+                selectedTextColor: popup.fg
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                clip: true
+              }
+            }
+
+            Rectangle {
+              Layout.fillWidth: true
+              implicitHeight: Style.space(25)
+              radius: Math.max(2, popup._cardRadius() - 2)
+              color: popup.inputBg
+              border.width: Style.spacing.hairline
+              border.color: snapDescInput.activeFocus ? popup.accent : popup.cardBorder
+              PlainText {
+                visible: snapDescInput.text === ""
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.left: parent.left
+                anchors.leftMargin: Style.space(7)
+                text: strings.t("snapshots.descPlaceholder")
+                color: popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+              }
+              TextInput {
+                id: snapDescInput
+                anchors.fill: parent
+                leftPadding: Style.space(7)
+                rightPadding: Style.space(7)
+                verticalAlignment: TextInput.AlignVCenter
+                selectByMouse: true
+                activeFocusOnPress: true
+                maximumLength: 100
+                color: popup.fg
+                selectionColor: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.35)
+                selectedTextColor: popup.fg
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                clip: true
+              }
+            }
+
+            Button {
+              text: popup.busySnapshot ? "…" : strings.t("action.takeSnapshot")
+              iconText: "󰐕"
+              fontSize: Style.font.caption
+              iconSize: Style.font.caption
+              bordered: true
+              horizontalPadding: Style.space(8)
+              verticalPadding: Style.space(2)
+              foreground: popup.fg
+              accent: popup.accent
+              onClicked: {
+                if (!popup.busySnapshot) {
+                  popup.snapshotOpRequested("create", snapNameInput.text.trim(), snapDescInput.text.trim())
+                  snapNameInput.text = ""
+                  snapDescInput.text = ""
+                }
+              }
+            }
+          }
+
+          PlainText {
+            visible: popup.loadingSnapshots
+            text: strings.t("snapshots.loading")
+            color: popup.accent
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+          }
+
+          PlainText {
+            visible: !popup.loadingSnapshots && Model.toArray(popup.guestSnapshots).length === 0
+            text: strings.t("snapshots.empty")
+            color: popup.muted
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+          }
+
+          Repeater {
+            model: Model.toArray(popup.guestSnapshots).slice(0, 5)
+            delegate: RowLayout {
+              id: sRow
+              required property var modelData
+              readonly property string rbKey: "rollback:" + modelData.name
+              readonly property string delKey: "delete:" + modelData.name
+              width: snapCol.width
+              spacing: Style.space(6)
+
+              PlainText {
+                text: sRow.modelData.name
+                color: popup.fg
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                font.bold: true
+              }
+              PlainText {
+                text: {
+                  var pts = []
+                  if (sRow.modelData.snaptime > 0) pts.push(Model.formatRelativeTime(sRow.modelData.snaptime))
+                  if (sRow.modelData.description) pts.push(sRow.modelData.description)
+                  return pts.join(" · ")
+                }
+                color: popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Math.max(9, Style.font.caption - 1)
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+              }
+              Button {
+                visible: !popup.readOnlyMode
+                text: popup.armedSnapKey === sRow.rbKey ? strings.t("action.confirm") : strings.t("action.rollback")
+                fontSize: Math.max(9, Style.font.caption - 1)
+                bordered: true
+                horizontalPadding: Style.space(6)
+                verticalPadding: Style.space(1)
+                foreground: popup.armedSnapKey === sRow.rbKey ? popup.warnCol : popup.fg
+                accent: popup.warnCol
+                onClicked: popup._armSnap(sRow.rbKey, function() { popup.snapshotOpRequested("rollback", sRow.modelData.name, "") })
+              }
+              Button {
+                visible: !popup.readOnlyMode
+                text: popup.armedSnapKey === sRow.delKey ? strings.t("action.confirm") : strings.t("action.delete")
+                fontSize: Math.max(9, Style.font.caption - 1)
+                bordered: true
+                horizontalPadding: Style.space(6)
+                verticalPadding: Style.space(1)
+                foreground: popup.critCol
+                accent: popup.critCol
+                onClicked: popup._armSnap(sRow.delKey, function() { popup.snapshotOpRequested("delete", sRow.modelData.name, "") })
+              }
+            }
+          }
+        }
+      }
+
+      // ===================== TAB 1: GUESTS (VMs & LXCs) =====================
+      Column {
+        visible: popup.activeTab === "guests"
+        width: parent.width
+        spacing: Style.space(7)
+
+        // Search bar + filter pills
+        RowLayout {
+          width: parent.width
+          spacing: Style.space(6)
+
+          Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: Style.space(28)
+            radius: popup._cardRadius()
+            color: popup.inputBg
+            border.width: Style.spacing.hairline
+            border.color: searchInput.activeFocus
+              ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.75)
+              : popup.cardBorder
+
+            RowLayout {
+              anchors.fill: parent
+              anchors.leftMargin: Style.space(8)
+              anchors.rightMargin: Style.space(6)
+              spacing: Style.space(6)
+
+              PlainText {
+                text: "󰍉"
+                color: searchInput.activeFocus ? popup.accent : popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+              }
+
+              TextInput {
+                id: searchInput
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                verticalAlignment: TextInput.AlignVCenter
+                selectByMouse: true
+                activeFocusOnPress: true
+                text: popup.searchQuery
+                color: popup.fg
+                selectionColor: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.35)
+                selectedTextColor: popup.fg
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                clip: true
+                onTextChanged: {
+                  if (popup.searchQuery !== text) {
+                    popup.searchQuery = text
+                    popup.selectedIndex = 0
+                  }
+                }
+                Keys.onUpPressed: function(e) {
+                  popup.selectedIndex = Math.max(0, popup.selectedIndex - 1)
+                  e.accepted = true
+                }
+                Keys.onDownPressed: function(e) {
+                  popup.selectedIndex = Math.min(Math.max(0, popup.filteredGuests.length - 1), popup.selectedIndex + 1)
+                  e.accepted = true
+                }
+                Keys.onReturnPressed: function(e) {
+                  if (popup.filteredGuests.length > 0) {
+                    var idx = Math.max(0, Math.min(popup.selectedIndex, popup.filteredGuests.length - 1))
+                    popup.openGuestConsoleRequested(popup.filteredGuests[idx], false)
+                  }
+                  e.accepted = true
+                }
+                Keys.onEscapePressed: function(e) {
+                  if (popup.searchQuery !== "") popup.searchQuery = ""
+                  else popup.closeRequested()
+                  e.accepted = true
+                }
+
+                PlainText {
+                  visible: searchInput.text === ""
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: strings.t("guests.searchPlaceholder")
+                  color: Qt.rgba(popup.muted.r, popup.muted.g, popup.muted.b, 0.75)
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                }
+              }
+
+              PlainText {
+                visible: popup.searchQuery !== ""
+                text: "󰅖"
+                color: popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: popup.searchQuery = ""
+                }
+              }
+            }
+          }
+
+          // Filter pills (All · Running · Stopped · LXC · VM)
+          Rectangle {
+            radius: popup._cardRadius()
+            color: popup.cardBg
+            border.width: Style.spacing.hairline
+            border.color: popup.cardBorder
+            implicitWidth: gFilterRow.implicitWidth + Style.space(4)
+            implicitHeight: Style.space(28)
+
+            Row {
+              id: gFilterRow
+              anchors.centerIn: parent
+              spacing: Style.space(2)
+              Repeater {
+                model: [
+                  { id: "all",     label: strings.t("guests.filterAll") },
+                  { id: "running", label: strings.t("guests.filterRunning") },
+                  { id: "stopped", label: strings.t("guests.filterStopped") },
+                  { id: "lxc",     label: "LXC" },
+                  { id: "qemu",    label: "VM" }
+                ]
+                delegate: Rectangle {
+                  id: gfBtn
+                  required property var modelData
+                  readonly property bool isSel: popup.guestFilter === modelData.id
+                  radius: Math.max(1, popup._cardRadius() - 2)
+                  implicitWidth: gfTxt.implicitWidth + Style.space(8)
+                  implicitHeight: Style.space(22)
+                  color: isSel ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.22) : "transparent"
+
+                  PlainText {
+                    id: gfTxt
+                    anchors.centerIn: parent
+                    text: gfBtn.modelData.label
+                    color: gfBtn.isSel ? popup.fg : popup.muted
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    font.bold: gfBtn.isSel
+                  }
+                  MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                      popup.guestFilter = gfBtn.modelData.id
+                      popup.selectedIndex = 0
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // Optional multi-node filter chips (only shown when cluster has 2+ nodes)
+        Row {
+          visible: popup.nodeFilterChips.length > 0
+          spacing: Style.space(4)
+          Repeater {
+            model: popup.nodeFilterChips
+            delegate: Rectangle {
+              id: nfChip
+              required property var modelData
+              readonly property bool isSel: popup.nodeFilter === modelData.id
+              radius: Style.space(4)
+              implicitWidth: nfLbl.implicitWidth + Style.space(12)
+              implicitHeight: Style.space(20)
+              color: isSel ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.22) : popup.cardBg
+              border.width: Style.spacing.hairline
+              border.color: isSel ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.55) : popup.cardBorder
+              PlainText {
+                id: nfLbl
+                anchors.centerIn: parent
+                text: nfChip.modelData.label
+                color: nfChip.isSel ? popup.fg : popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Math.max(9, Style.font.caption - 1)
+                font.bold: nfChip.isSel
+              }
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: popup.nodeFilter = nfChip.modelData.id
+              }
+            }
+          }
+        }
+
+        // Guest list card
+        Rectangle {
+          width: parent.width
+          implicitHeight: Math.min(Style.space(332), Math.max(Style.space(118), guestsCol.implicitHeight + Style.space(14)))
+          radius: popup._cardRadius()
+          color: popup.cardBg
+          border.width: Style.spacing.hairline
+          border.color: popup.cardBorder
+          clip: true
+
+          PlainText {
+            visible: popup.filteredGuests.length === 0
+            anchors.centerIn: parent
+            width: parent.width - Style.space(28)
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            text: popup.configured ? strings.t("guests.empty") : strings.t("guests.emptySetup")
+            color: popup.muted
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Flickable {
+            id: guestsFlick
+            anchors.fill: parent
+            anchors.margins: Style.space(6)
+            anchors.rightMargin: guestsFlick.contentHeight > guestsFlick.height ? Style.space(11) : Style.space(6)
+            contentWidth: width
+            contentHeight: guestsCol.implicitHeight
+            clip: true
+            interactive: contentHeight > height
+            boundsBehavior: Flickable.StopAtBounds
+
+            Column {
+              id: guestsCol
+              width: guestsFlick.width
+              spacing: Style.space(4)
+
+              Repeater {
+                model: popup.filteredGuests
+                delegate: Rectangle {
+                  id: gCard
+                  required property var modelData
+                  required property int index
+
+                  readonly property bool isSelected: popup.selectedIndex === index
+                  readonly property bool isHot: gHover.hovered || isSelected
+                  readonly property string shutKey: modelData.id + ":shutdown"
+                  readonly property string rebKey: modelData.id + ":reboot"
+                  readonly property string stopKey: modelData.id + ":stop"
+
+                  width: guestsCol.width
+                  height: Style.space(46)
+                  radius: Math.max(2, popup._cardRadius() - 2)
+                  color: isSelected
+                    ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.14)
+                    : (gHover.hovered ? Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.06) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.02))
+                  border.width: Style.spacing.hairline
+                  border.color: isSelected
+                    ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.50)
+                    : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.07)
+
+                  HoverHandler {
+                    id: gHover
+                    onHoveredChanged: if (hovered) popup.selectedIndex = gCard.index
+                  }
+
+                  RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: Style.space(9)
+                    anchors.rightMargin: Style.space(6)
+                    spacing: Style.space(7)
+
+                    // Running / Stopped / Locked status dot
+                    Rectangle {
+                      width: Style.space(8)
+                      height: Style.space(8)
+                      radius: width / 2
+                      color: gCard.modelData.lock
+                        ? popup.warnCol
+                        : (gCard.modelData.running ? popup.okCol : Qt.rgba(popup.muted.r, popup.muted.g, popup.muted.b, 0.45))
+                      Layout.alignment: Qt.AlignVCenter
+                    }
+
+                    // Guest identity, badges & live CPU/RAM metrics
+                    Item {
+                      Layout.fillWidth: true
+                      Layout.fillHeight: true
+
+                      MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: popup.openGuestConsoleRequested(gCard.modelData, false)
+                      }
+
+                      Column {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Style.space(2)
+
+                        Row {
+                          spacing: Style.space(5)
+                          width: parent.width
+
+                          PlainText {
+                            text: gCard.modelData.name
+                            color: gCard.modelData.running ? popup.fg : popup.muted
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.bodySmall
+                            font.bold: true
+                            anchors.verticalCenter: parent.verticalCenter
+                          }
+
+                          PlainText {
+                            text: "#" + gCard.modelData.vmid
+                            color: popup.muted
+                            font.family: Style.font.family
+                            font.pixelSize: Math.max(9, Style.font.caption - 1)
+                            anchors.verticalCenter: parent.verticalCenter
+                          }
+
+                          // Type badge (LXC / VM)
+                          Rectangle {
+                            radius: Style.space(3)
+                            color: gCard.modelData.type === "lxc"
+                              ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.20)
+                              : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.09)
+                            implicitWidth: gtTxt.implicitWidth + Style.space(7)
+                            implicitHeight: Style.space(15)
+                            anchors.verticalCenter: parent.verticalCenter
+                            PlainText {
+                              id: gtTxt
+                              anchors.centerIn: parent
+                              text: gCard.modelData.type === "lxc" ? "LXC" : "VM"
+                              color: gCard.modelData.type === "lxc" ? popup.accent : popup.muted
+                              font.family: Style.font.family
+                              font.pixelSize: Math.max(8, Style.font.caption - 1)
+                              font.bold: true
+                            }
+                          }
+
+                          // PVE tags (first 2)
+                          Repeater {
+                            model: Model.toArray(gCard.modelData.tags).slice(0, 2)
+                            delegate: Rectangle {
+                              required property string modelData
+                              radius: Style.space(3)
+                              color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.06)
+                              implicitWidth: tgTxt.implicitWidth + Style.space(7)
+                              implicitHeight: Style.space(15)
+                              anchors.verticalCenter: parent.verticalCenter
+                              PlainText {
+                                id: tgTxt
+                                anchors.centerIn: parent
+                                text: modelData
+                                color: popup.muted
+                                font.family: Style.font.family
+                                font.pixelSize: Math.max(8, Style.font.caption - 1)
+                              }
+                            }
+                          }
+                        }
+
+                        PlainText {
+                          width: parent.width
+                          elide: Text.ElideRight
+                          text: {
+                            var m = gCard.modelData
+                            var pts = [m.node]
+                            if (m.running) {
+                              pts.push("CPU " + m.cpuPct.toFixed(1) + "%")
+                              pts.push("RAM " + Model.formatBytes(m.memUsed) + "/" + Model.formatBytes(m.memTotal))
+                              if (m.uptime > 0) pts.push(Model.formatUptime(m.uptime))
+                            } else {
+                              pts.push(strings.t("guests.filterStopped"))
+                              pts.push(m.maxCpu + " vCPU · " + Model.formatBytes(m.memTotal))
+                            }
+                            if (m.lock) pts.push("lock:" + m.lock)
+                            return pts.join(" · ")
+                          }
+                          color: popup.muted
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption
+                        }
+                      }
+                    }
+
+                    // Guest actions: Snapshots, Console, Guarded Power Controls
+                    Row {
+                      spacing: Style.space(2)
+                      Layout.alignment: Qt.AlignVCenter
+
+                      Button {
+                        visible: gCard.isHot
+                        iconText: "󰁯"
+                        iconSize: Style.font.caption
+                        tooltipText: Model.neutralizeMarkup(strings.t("action.snapshots").arg(gCard.modelData.name), 64)
+                        horizontalPadding: Style.space(4)
+                        verticalPadding: Style.space(3)
+                        foreground: (popup.snapshotGuest && popup.snapshotGuest.id === gCard.modelData.id) ? popup.accent : popup.muted
+                        onClicked: popup.openSnapshotsRequested(gCard.modelData)
+                      }
+
+                      Button {
+                        visible: gCard.isHot && gCard.modelData.type === "lxc" && gCard.modelData.running
+                        iconText: "󰖟"
+                        iconSize: Style.font.caption
+                        tooltipText: Model.neutralizeMarkup(strings.t("action.webConsole"), 64)
+                        horizontalPadding: Style.space(4)
+                        verticalPadding: Style.space(3)
+                        foreground: popup.muted
+                        onClicked: popup.openGuestConsoleRequested(gCard.modelData, true)
+                      }
+
+                      Button {
+                        visible: gCard.isHot && gCard.modelData.running && !popup.readOnlyMode
+                        text: popup.armedActionKey === gCard.rebKey ? strings.t("action.confirm") : ""
+                        iconText: "󰜉"
+                        fontSize: Math.max(9, Style.font.caption - 1)
+                        iconSize: Style.font.caption
+                        tooltipText: Model.neutralizeMarkup(strings.t("action.reboot"), 48)
+                        horizontalPadding: Style.space(4)
+                        verticalPadding: Style.space(3)
+                        foreground: popup.armedActionKey === gCard.rebKey ? popup.warnCol : popup.muted
+                        onClicked: popup._armAction(gCard.rebKey, function() { popup.guestActionRequested(gCard.modelData, "reboot") })
+                      }
+
+                      Button {
+                        visible: gCard.isHot && gCard.modelData.running && !popup.readOnlyMode
+                        text: popup.armedActionKey === gCard.shutKey ? strings.t("action.confirm") : ""
+                        iconText: "󰐥"
+                        fontSize: Math.max(9, Style.font.caption - 1)
+                        iconSize: Style.font.caption
+                        tooltipText: Model.neutralizeMarkup(strings.t("action.shutdown"), 48)
+                        horizontalPadding: Style.space(4)
+                        verticalPadding: Style.space(3)
+                        foreground: popup.armedActionKey === gCard.shutKey ? popup.critCol : popup.muted
+                        onClicked: popup._armAction(gCard.shutKey, function() { popup.guestActionRequested(gCard.modelData, "shutdown") })
+                      }
+
+                      // Primary action: Start (when stopped) or Console (when running)
+                      Button {
+                        visible: !gCard.modelData.running && !popup.readOnlyMode
+                        text: strings.t("action.start")
+                        iconText: "󰐊"
+                        fontSize: Style.font.caption
+                        iconSize: Style.font.caption
+                        bordered: true
+                        horizontalPadding: Style.space(8)
+                        verticalPadding: Style.space(3)
+                        foreground: popup.okCol
+                        accent: popup.okCol
+                        onClicked: popup.guestActionRequested(gCard.modelData, "start")
+                      }
+
+                      Button {
+                        visible: gCard.modelData.running
+                        text: gCard.modelData.type === "lxc" ? "Shell" : "noVNC"
+                        iconText: gCard.modelData.type === "lxc" ? "󰆍" : "󰍹"
+                        fontSize: Style.font.caption
+                        iconSize: Style.font.caption
+                        bordered: true
+                        tooltipText: Model.neutralizeMarkup(
+                          gCard.modelData.type === "lxc"
+                            ? strings.t("action.pctShell").arg(gCard.modelData.node)
+                            : strings.t("action.webConsole"),
+                          64
+                        )
+                        horizontalPadding: Style.space(8)
+                        verticalPadding: Style.space(3)
+                        foreground: popup.fg
+                        accent: popup.accent
+                        onClicked: popup.openGuestConsoleRequested(gCard.modelData, false)
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          Rectangle {
+            visible: guestsFlick.contentHeight > guestsFlick.height
+            anchors.right: parent.right
+            anchors.rightMargin: Style.space(3)
+            y: Style.space(6) + Math.max(0, Math.min(1, guestsFlick.visibleArea.yPosition)) * (parent.height - Style.space(12))
+            width: 3
+            height: Math.max(Style.space(22), Math.min(1, guestsFlick.visibleArea.heightRatio) * (parent.height - Style.space(12)))
+            radius: 2
+            color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.55)
+          }
+        }
+
+        // Footer legend
+        RowLayout {
+          width: parent.width
+          PlainText {
+            text: strings.t("guests.footerHint")
+            color: popup.muted
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            Layout.fillWidth: true
+          }
+          PlainText {
+            text: popup.readOnlyMode
+              ? strings.t("guests.readOnlyBadge")
+              : strings.t("guests.countSummary").arg(Number(popup.clusterInfo.guestsRunning) || 0).arg(Number(popup.clusterInfo.guestsTotal) || 0)
+            color: Qt.rgba(popup.muted.r, popup.muted.g, popup.muted.b, 0.85)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+          }
+        }
+      }
+
+      // ===================== TAB 2: NODES =====================
+      Column {
+        visible: popup.activeTab === "nodes"
+        width: parent.width
+        spacing: Style.space(7)
+
+        Rectangle {
+          width: parent.width
+          implicitHeight: Math.min(Style.space(360), Math.max(Style.space(120), nodesCol.implicitHeight + Style.space(14)))
+          radius: popup._cardRadius()
+          color: popup.cardBg
+          border.width: Style.spacing.hairline
+          border.color: popup.cardBorder
+          clip: true
+
+          PlainText {
+            visible: Model.toArray(popup.nodesList).length === 0
+            anchors.centerIn: parent
+            text: strings.t("nodes.empty")
+            color: popup.muted
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Flickable {
+            id: nodesFlick
+            anchors.fill: parent
+            anchors.margins: Style.space(6)
+            anchors.rightMargin: nodesFlick.contentHeight > nodesFlick.height ? Style.space(11) : Style.space(6)
+            contentWidth: width
+            contentHeight: nodesCol.implicitHeight
+            clip: true
+            interactive: contentHeight > height
+            boundsBehavior: Flickable.StopAtBounds
+
+            Column {
+              id: nodesCol
+              width: nodesFlick.width
+              spacing: Style.space(6)
+
+              Repeater {
+                model: Model.toArray(popup.nodesList)
+                delegate: Rectangle {
+                  id: nCard
+                  required property var modelData
+                  width: nodesCol.width
+                  implicitHeight: nInner.implicitHeight + Style.space(14)
+                  radius: Math.max(2, popup._cardRadius() - 2)
+                  color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.03)
+                  border.width: Style.spacing.hairline
+                  border.color: nCard.modelData.online
+                    ? Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.09)
+                    : Qt.rgba(popup.critCol.r, popup.critCol.g, popup.critCol.b, 0.45)
+
+                  Column {
+                    id: nInner
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: Style.space(8)
+                    spacing: Style.space(6)
+
+                    RowLayout {
+                      width: parent.width
+                      spacing: Style.space(6)
+
+                      Rectangle {
+                        width: Style.space(8)
+                        height: Style.space(8)
+                        radius: width / 2
+                        color: nCard.modelData.online ? popup.okCol : popup.critCol
+                      }
+
+                      PlainText {
+                        text: nCard.modelData.name
+                        color: popup.fg
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.bodySmall
+                        font.bold: true
+                      }
+
+                      PlainText {
+                        text: {
+                          var pts = []
+                          if (nCard.modelData.pveVersion) pts.push(nCard.modelData.pveVersion)
+                          if (nCard.modelData.ip) pts.push(nCard.modelData.ip)
+                          if (nCard.modelData.uptime > 0) pts.push("up " + Model.formatUptime(nCard.modelData.uptime))
+                          return pts.join(" · ")
+                        }
+                        color: popup.muted
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                      }
+
+                      Button {
+                        iconText: "󰆍"
+                        text: "SSH"
+                        fontSize: Math.max(9, Style.font.caption - 1)
+                        iconSize: Math.max(9, Style.font.caption - 1)
+                        bordered: true
+                        tooltipText: Model.neutralizeMarkup(strings.t("action.nodeSsh").arg(nCard.modelData.name), 64)
+                        horizontalPadding: Style.space(6)
+                        verticalPadding: Style.space(2)
+                        foreground: popup.fg
+                        accent: popup.accent
+                        onClicked: popup.openNodeSshRequested(nCard.modelData)
+                      }
+
+                      Button {
+                        iconText: "󰖟"
+                        iconSize: Style.font.caption
+                        tooltipText: Model.neutralizeMarkup(strings.t("action.nodeWeb").arg(nCard.modelData.name), 64)
+                        horizontalPadding: Style.space(5)
+                        verticalPadding: Style.space(2)
+                        foreground: popup.muted
+                        onClicked: popup.openWebUiRequested("v1:0:=node/" + nCard.modelData.name)
+                      }
+                    }
+
+                    // 3 compact resource bars (CPU / RAM / RootFS)
+                    RowLayout {
+                      width: parent.width
+                      spacing: Style.space(10)
+
+                      Repeater {
+                        model: [
+                          { lbl: "CPU", val: nCard.modelData.cpuPct.toFixed(1) + "%", pct: nCard.modelData.cpuPct },
+                          { lbl: "RAM", val: Model.formatBytes(nCard.modelData.memUsed) + "/" + Model.formatBytes(nCard.modelData.memTotal), pct: nCard.modelData.memPct },
+                          { lbl: "Disk", val: nCard.modelData.diskPct.toFixed(0) + "%", pct: nCard.modelData.diskPct }
+                        ]
+                        delegate: ColumnLayout {
+                          required property var modelData
+                          Layout.fillWidth: true
+                          Layout.preferredWidth: 1
+                          spacing: Style.space(3)
+                          RowLayout {
+                            Layout.fillWidth: true
+                            PlainText {
+                              text: modelData.lbl
+                              color: popup.muted
+                              font.family: Style.font.family
+                              font.pixelSize: Math.max(9, Style.font.caption - 1)
+                              font.bold: true
+                            }
+                            PlainText {
+                              text: modelData.val
+                              color: popup.fg
+                              font.family: Style.font.family
+                              font.pixelSize: Math.max(9, Style.font.caption - 1)
+                              Layout.fillWidth: true
+                              horizontalAlignment: Text.AlignRight
+                              elide: Text.ElideRight
+                            }
+                          }
+                          Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: Style.space(5)
+                            radius: Style.space(3)
+                            color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.10)
+                            Rectangle {
+                              width: Math.max(2, parent.width * Math.min(1, Math.max(0, modelData.pct / 100.0)))
+                              height: parent.height
+                              radius: parent.radius
+                              color: popup._usageColor(modelData.pct)
+                            }
+                          }
+                        }
+                      }
+                    }
+
+                    RowLayout {
+                      width: parent.width
+                      PlainText {
+                        text: strings.t("nodes.guestsSummary").arg(nCard.modelData.runningGuests || 0).arg(nCard.modelData.stoppedGuests || 0)
+                        color: popup.muted
+                        font.family: Style.font.family
+                        font.pixelSize: Math.max(9, Style.font.caption - 1)
+                        Layout.fillWidth: true
+                      }
+                      PlainText {
+                        visible: Boolean(nCard.modelData.loadAvg)
+                        text: strings.t("nodes.loadLabel").arg(nCard.modelData.loadAvg || "")
+                        color: popup.muted
+                        font.family: Style.font.family
+                        font.pixelSize: Math.max(9, Style.font.caption - 1)
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // ===================== TAB 3: STORAGE & POOLS =====================
+      Column {
+        visible: popup.activeTab === "storage"
+        width: parent.width
+        spacing: Style.space(7)
+
+        Rectangle {
+          visible: popup.highStorageCount > 0
+          width: parent.width
+          implicitHeight: visible ? Style.space(26) : 0
+          radius: popup._cardRadius()
+          color: Qt.rgba(popup.warnCol.r, popup.warnCol.g, popup.warnCol.b, 0.14)
+          border.width: Style.spacing.hairline
+          border.color: Qt.rgba(popup.warnCol.r, popup.warnCol.g, popup.warnCol.b, 0.48)
+
+          PlainText {
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.left: parent.left
+            anchors.leftMargin: Style.space(9)
+            text: "󰀦  " + strings.t("storage.warnBanner").arg(popup.highStorageCount).arg(popup.storageWarnPct)
+            color: popup.warnCol
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            font.bold: true
+          }
+        }
+
+        Rectangle {
+          width: parent.width
+          implicitHeight: Math.min(Style.space(340), Math.max(Style.space(120), storageCol.implicitHeight + Style.space(14)))
+          radius: popup._cardRadius()
+          color: popup.cardBg
+          border.width: Style.spacing.hairline
+          border.color: popup.cardBorder
+          clip: true
+
+          PlainText {
+            visible: Model.toArray(popup.storageList).length === 0
+            anchors.centerIn: parent
+            text: strings.t("storage.empty")
+            color: popup.muted
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Flickable {
+            id: storageFlick
+            anchors.fill: parent
+            anchors.margins: Style.space(6)
+            anchors.rightMargin: storageFlick.contentHeight > storageFlick.height ? Style.space(11) : Style.space(6)
+            contentWidth: width
+            contentHeight: storageCol.implicitHeight
+            clip: true
+            interactive: contentHeight > height
+            boundsBehavior: Flickable.StopAtBounds
+
+            Column {
+              id: storageCol
+              width: storageFlick.width
+              spacing: Style.space(5)
+
+              Repeater {
+                model: Model.toArray(popup.storageList)
+                delegate: Rectangle {
+                  id: stCard
+                  required property var modelData
+                  width: storageCol.width
+                  implicitHeight: stInner.implicitHeight + Style.space(12)
+                  radius: Math.max(2, popup._cardRadius() - 2)
+                  color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.03)
+                  border.width: Style.spacing.hairline
+                  border.color: stCard.modelData.highUsage
+                    ? Qt.rgba(popup.critCol.r, popup.critCol.g, popup.critCol.b, 0.45)
+                    : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.08)
+
+                  Column {
+                    id: stInner
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: Style.space(8)
+                    spacing: Style.space(4)
+
+                    RowLayout {
+                      width: parent.width
+                      spacing: Style.space(6)
+
+                      PlainText {
+                        text: stCard.modelData.storage
+                        color: popup.fg
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.bodySmall
+                        font.bold: true
+                      }
+
+                      Rectangle {
+                        visible: Boolean(stCard.modelData.pluginType)
+                        radius: Style.space(3)
+                        color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.18)
+                        implicitWidth: ptTxt.implicitWidth + Style.space(8)
+                        implicitHeight: Style.space(15)
+                        PlainText {
+                          id: ptTxt
+                          anchors.centerIn: parent
+                          text: stCard.modelData.pluginType
+                          color: popup.accent
+                          font.family: Style.font.family
+                          font.pixelSize: Math.max(8, Style.font.caption - 1)
+                          font.bold: true
+                        }
+                      }
+
+                      PlainText {
+                        text: stCard.modelData.node
+                        color: popup.muted
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                      }
+
+                      PlainText {
+                        text: stCard.modelData.pct.toFixed(1) + "%"
+                        color: popup._usageColor(stCard.modelData.pct)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        font.bold: true
+                      }
+                    }
+
+                    Rectangle {
+                      width: parent.width
+                      height: Style.space(6)
+                      radius: Style.space(3)
+                      color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.10)
+                      Rectangle {
+                        width: Math.max(2, parent.width * Math.min(1, Math.max(0, stCard.modelData.pct / 100.0)))
+                        height: parent.height
+                        radius: parent.radius
+                        color: popup._usageColor(stCard.modelData.pct)
+                      }
+                    }
+
+                    RowLayout {
+                      width: parent.width
+                      PlainText {
+                        text: Model.formatBytes(stCard.modelData.used) + " / " + Model.formatBytes(stCard.modelData.total) + "  (" + strings.t("storage.freeLabel").arg(Model.formatBytes(stCard.modelData.avail)) + ")"
+                        color: popup.muted
+                        font.family: Style.font.family
+                        font.pixelSize: Math.max(9, Style.font.caption - 1)
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                      }
+                      PlainText {
+                        text: stCard.modelData.content || ""
+                        color: popup.muted
+                        font.family: Style.font.family
+                        font.pixelSize: Math.max(9, Style.font.caption - 1)
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // ===================== TAB 4: TASKS & BACKUPS =====================
+      Column {
+        visible: popup.activeTab === "tasks"
+        width: parent.width
+        spacing: Style.space(7)
+
+        RowLayout {
+          width: parent.width
+          spacing: Style.space(6)
+
+          Rectangle {
+            radius: popup._cardRadius()
+            color: popup.cardBg
+            border.width: Style.spacing.hairline
+            border.color: popup.cardBorder
+            implicitWidth: tFilterRow.implicitWidth + Style.space(4)
+            implicitHeight: Style.space(26)
+
+            Row {
+              id: tFilterRow
+              anchors.centerIn: parent
+              spacing: Style.space(2)
+              Repeater {
+                model: [
+                  { id: "all",     label: strings.t("tasks.filterAll") },
+                  { id: "running", label: strings.t("tasks.filterRunning") },
+                  { id: "errors",  label: strings.t("tasks.filterErrors") },
+                  { id: "backups", label: strings.t("tasks.filterBackups") }
+                ]
+                delegate: Rectangle {
+                  id: tfBtn
+                  required property var modelData
+                  readonly property bool isSel: popup.taskFilter === modelData.id
+                  radius: Math.max(1, popup._cardRadius() - 2)
+                  implicitWidth: tfTxt.implicitWidth + Style.space(10)
+                  implicitHeight: Style.space(20)
+                  color: isSel ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.22) : "transparent"
+                  PlainText {
+                    id: tfTxt
+                    anchors.centerIn: parent
+                    text: tfBtn.modelData.label
+                    color: tfBtn.isSel ? popup.fg : popup.muted
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    font.bold: tfBtn.isSel
+                  }
+                  MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: popup.taskFilter = tfBtn.modelData.id
+                  }
+                }
+              }
+            }
+          }
+
+          Item { Layout.fillWidth: true }
+
+          PlainText {
+            visible: popup.failedTasks24h > 0
+            text: "󰀦  " + strings.t("tasks.alertBanner").arg(popup.failedTasks24h)
+            color: popup.critCol
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            font.bold: true
+          }
+        }
+
+        Rectangle {
+          width: parent.width
+          implicitHeight: Math.min(Style.space(330), Math.max(Style.space(116), tasksCol.implicitHeight + Style.space(14)))
+          radius: popup._cardRadius()
+          color: popup.cardBg
+          border.width: Style.spacing.hairline
+          border.color: popup.cardBorder
+          clip: true
+
+          PlainText {
+            visible: popup.filteredTasks.length === 0
+            anchors.centerIn: parent
+            text: strings.t("tasks.empty")
+            color: popup.muted
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Flickable {
+            id: tasksFlick
+            anchors.fill: parent
+            anchors.margins: Style.space(6)
+            anchors.rightMargin: tasksFlick.contentHeight > tasksFlick.height ? Style.space(11) : Style.space(6)
+            contentWidth: width
+            contentHeight: tasksCol.implicitHeight
+            clip: true
+            interactive: contentHeight > height
+            boundsBehavior: Flickable.StopAtBounds
+
+            Column {
+              id: tasksCol
+              width: tasksFlick.width
+              spacing: Style.space(4)
+
+              Repeater {
+                model: popup.filteredTasks
+                delegate: Rectangle {
+                  id: tkCard
+                  required property var modelData
+                  width: tasksCol.width
+                  height: Style.space(42)
+                  radius: Math.max(2, popup._cardRadius() - 2)
+                  color: (!modelData.running && !modelData.ok)
+                    ? Qt.rgba(popup.critCol.r, popup.critCol.g, popup.critCol.b, 0.08)
+                    : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.02)
+                  border.width: Style.spacing.hairline
+                  border.color: (!modelData.running && !modelData.ok)
+                    ? Qt.rgba(popup.critCol.r, popup.critCol.g, popup.critCol.b, 0.40)
+                    : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.07)
+
+                  RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: Style.space(9)
+                    anchors.rightMargin: Style.space(8)
+                    spacing: Style.space(8)
+
+                    Rectangle {
+                      width: Style.space(8)
+                      height: Style.space(8)
+                      radius: width / 2
+                      color: tkCard.modelData.running
+                        ? popup.accent
+                        : (tkCard.modelData.ok ? popup.okCol : popup.critCol)
+                    }
+
+                    Column {
+                      Layout.fillWidth: true
+                      spacing: Style.space(2)
+
+                      Row {
+                        spacing: Style.space(6)
+                        width: parent.width
+                        PlainText {
+                          text: tkCard.modelData.label + (tkCard.modelData.vmid ? (" #" + tkCard.modelData.vmid) : "")
+                          color: popup.fg
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption
+                          font.bold: true
+                        }
+                        PlainText {
+                          text: tkCard.modelData.node + (tkCard.modelData.user ? (" · " + tkCard.modelData.user) : "")
+                          color: popup.muted
+                          font.family: Style.font.family
+                          font.pixelSize: Math.max(9, Style.font.caption - 1)
+                        }
+                      }
+
+                      PlainText {
+                        width: parent.width
+                        elide: Text.ElideRight
+                        text: tkCard.modelData.status
+                        color: (!tkCard.modelData.running && !tkCard.modelData.ok) ? popup.critCol : popup.muted
+                        font.family: Style.font.family
+                        font.pixelSize: Math.max(9, Style.font.caption - 1)
+                      }
+                    }
+
+                    ColumnLayout {
+                      spacing: Style.space(1)
+                      PlainText {
+                        text: Model.formatRelativeTime(tkCard.modelData.startTime)
+                        color: popup.muted
+                        font.family: Style.font.family
+                        font.pixelSize: Math.max(9, Style.font.caption - 1)
+                        Layout.alignment: Qt.AlignRight
+                      }
+                      PlainText {
+                        text: Model.formatUptime(tkCard.modelData.durationSec)
+                        color: popup.muted
+                        font.family: Style.font.family
+                        font.pixelSize: Math.max(9, Style.font.caption - 1)
+                        Layout.alignment: Qt.AlignRight
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          Rectangle {
+            visible: tasksFlick.contentHeight > tasksFlick.height
+            anchors.right: parent.right
+            anchors.rightMargin: Style.space(3)
+            y: Style.space(6) + Math.max(0, Math.min(1, tasksFlick.visibleArea.yPosition)) * (parent.height - Style.space(12))
+            width: 3
+            height: Math.max(Style.space(22), Math.min(1, tasksFlick.visibleArea.heightRatio) * (parent.height - Style.space(12)))
+            radius: 2
+            color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.55)
+          }
+        }
+      }
+
+      // ===================== TOAST BAR =====================
+      Rectangle {
+        visible: popup.toastText !== ""
+        width: parent.width
+        implicitHeight: visible ? Style.space(26) : 0
+        radius: popup._cardRadius()
+        color: popup.toastIsError
+          ? Qt.rgba(popup.critCol.r, popup.critCol.g, popup.critCol.b, 0.18)
+          : Qt.rgba(popup.okCol.r, popup.okCol.g, popup.okCol.b, 0.16)
+        border.width: Style.spacing.hairline
+        border.color: popup.toastIsError
+          ? Qt.rgba(popup.critCol.r, popup.critCol.g, popup.critCol.b, 0.50)
+          : Qt.rgba(popup.okCol.r, popup.okCol.g, popup.okCol.b, 0.45)
+
+        PlainText {
+          anchors.verticalCenter: parent.verticalCenter
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.leftMargin: Style.space(9)
+          anchors.rightMargin: Style.space(9)
+          elide: Text.ElideRight
+          text: popup.toastText
+          color: popup.toastIsError ? popup.critCol : popup.okCol
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          font.bold: true
+        }
+      }
+    }
+  }
+}
