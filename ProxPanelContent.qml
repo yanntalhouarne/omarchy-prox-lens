@@ -261,8 +261,7 @@ Item {
         }
       })
     } else {
-      showSetup = false
-      _clearServerForm()
+      if (configured && !tlsUntrusted) showSetup = false
       searchQuery = ""
       armedActionKey = ""
       armedSnapKey = ""
