@@ -91,5 +91,6 @@
   "setup.scanTooltip": "ZeroTier・Tailscale・NetBird・WireGuard・LAN 上の Proxmox VE を自動検出",
   "setup.discoveredTitle": "検出された Proxmox サーバー（クリックで入力）:",
   "setup.scanNone": "ポート 8006 で Proxmox サーバーが見つかりません。下に手動入力してください。",
-  "setup.addedBadge": "追加済み"
+  "setup.addedBadge": "追加済み",
+  "setup.openServerWeb": "%1 の Proxmox Web UI を開く"
 }

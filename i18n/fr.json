@@ -91,5 +91,6 @@
   "setup.scanTooltip": "Détecter les serveurs Proxmox VE sur ZeroTier, Tailscale, NetBird, WireGuard et LAN",
   "setup.discoveredTitle": "Serveurs Proxmox détectés (cliquer pour remplir) :",
   "setup.scanNone": "Aucun serveur Proxmox trouvé sur le port 8006. Saisissez l'hôte ci-dessous.",
-  "setup.addedBadge": "Ajouté"
+  "setup.addedBadge": "Ajouté",
+  "setup.openServerWeb": "Ouvrir l'interface web Proxmox de %1"
 }

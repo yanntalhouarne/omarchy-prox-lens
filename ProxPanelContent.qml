@@ -739,6 +739,22 @@ Item {
 
                   HoverHandler { id: discHover }
 
+                  MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                      popup.editingServerId = ""
+                      popup.editingServerLabel = ""
+                      popup.editingServerTokenId = ""
+                      labelInput.text = String(discChip.modelData.label || "")
+                      hostInput.text = discChip.modelData.port && discChip.modelData.port !== 8006
+                        ? (discChip.modelData.ip + ":" + discChip.modelData.port)
+                        : String(discChip.modelData.ip || "")
+                      tokenInput.text = ""
+                      Qt.callLater(function() { tokenInput.forceActiveFocus() })
+                    }
+                  }
+
                   Row {
                     id: discRow
                     anchors.centerIn: parent
@@ -782,21 +798,24 @@ Item {
                       font.bold: true
                       anchors.verticalCenter: parent.verticalCenter
                     }
-                  }
-
-                  MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                      popup.editingServerId = ""
-                      popup.editingServerLabel = ""
-                      popup.editingServerTokenId = ""
-                      labelInput.text = String(discChip.modelData.label || "")
-                      hostInput.text = discChip.modelData.port && discChip.modelData.port !== 8006
-                        ? (discChip.modelData.ip + ":" + discChip.modelData.port)
-                        : String(discChip.modelData.ip || "")
-                      tokenInput.text = ""
-                      Qt.callLater(function() { tokenInput.forceActiveFocus() })
+                    Button {
+                      iconText: "󰖟"
+                      iconSize: Math.max(9, Style.font.caption - 1)
+                      tooltipText: Model.neutralizeMarkup(strings.t("setup.openServerWeb").arg(discChip.modelData.label), 64)
+                      horizontalPadding: Style.space(3)
+                      verticalPadding: Style.space(1)
+                      foreground: popup.accent
+                      anchors.verticalCenter: parent.verticalCenter
+                      onClicked: {
+                        popup.editingServerId = ""
+                        popup.editingServerLabel = ""
+                        popup.editingServerTokenId = ""
+                        labelInput.text = String(discChip.modelData.label || "")
+                        hostInput.text = discChip.modelData.port && discChip.modelData.port !== 8006
+                          ? (discChip.modelData.ip + ":" + discChip.modelData.port)
+                          : String(discChip.modelData.ip || "")
+                        popup.openWebUiRequested("https://" + discChip.modelData.ip + ":" + (discChip.modelData.port || 8006), "")
+                      }
                     }
                   }
                 }
