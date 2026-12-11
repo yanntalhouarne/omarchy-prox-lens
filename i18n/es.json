@@ -94,5 +94,12 @@
   "setup.addedBadge": "Añadido",
   "setup.openServerWeb": "Abrir Web UI de Proxmox en %1",
   "setup.tokenIdPlaceholder": "root@pam!proxlens",
-  "setup.secretPlaceholder": "UUID secreto…"
+  "setup.secretPlaceholder": "UUID secreto…",
+  "setup.stepTokens": "1. Tokens API",
+  "setup.stepPerms": "2. Permisos",
+  "setup.pinReady": "Pin TLS listo (%1…) — Conectar fijará y verificará automáticamente",
+  "setup.missingPermTitle": "%1 conectado, pero el token %2 aún no tiene permisos",
+  "setup.missingPermHint": "En Proxmox: Add → API Token Permission · Ruta / · Rol PVEAuditor · Propagate ✓",
+  "setup.openPermissions": "Abrir Permisos",
+  "setup.recheck": "Comprobar"
 }

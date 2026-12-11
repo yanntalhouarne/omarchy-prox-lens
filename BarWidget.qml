@@ -216,6 +216,16 @@ BarWidget {
     Quickshell.execDetached(["xdg-open", url])
   }
 
+  function openPermissionsPage(rawHostInput) {
+    var url = Model.buildPermissionsUrl(rawHostInput || effectiveBaseUrl || effectiveHost)
+    if (!url) return
+    if (demoMode) {
+      _showToast(url, false)
+      return
+    }
+    Quickshell.execDetached(["xdg-open", url])
+  }
+
   function openGuestConsole(guest, preferWeb) {
     if (!guest) return
     if (guest.type === "lxc" && !preferWeb) {
@@ -801,6 +811,7 @@ BarWidget {
       onRefreshRequested: root.refreshSnapshot(true)
       onOpenWebUiRequested: function(base, h) { root.openWebUi(base, h) }
       onOpenTokensPageRequested: function(h) { root.openTokensPage(h) }
+      onOpenPermissionsPageRequested: function(h) { root.openPermissionsPage(h) }
       onSaveConfigRequested: function(sid, lbl, h, t, p) { root.saveConfig(sid, lbl, h, t, p) }
       onRemoveServerRequested: function(sid) { root.removeServer(sid) }
       onDiscoverServersRequested: root.discoverServers()

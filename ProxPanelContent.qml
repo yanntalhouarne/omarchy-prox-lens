@@ -69,6 +69,9 @@ Item {
   property string editingServerId: ""
   property string editingServerLabel: ""
   property string editingServerTokenId: ""
+  property string prePinHost: ""
+  property string prePinHex: ""
+  property string prePinDisplay: ""
   property string armedActionKey: ""  // e.g. "pve-home:qemu:104:shutdown"
   property string armedSnapKey: ""    // e.g. "rollback:clean-base" or "delete:clean-base"
 
@@ -77,6 +80,7 @@ Item {
   signal refreshRequested()
   signal openWebUiRequested(string baseOverride, string hashPath)
   signal openTokensPageRequested(string hostInput)
+  signal openPermissionsPageRequested(string hostInput)
   signal saveConfigRequested(string serverId, string labelInput, string hostInput, string tokenInput, string pinHex)
   signal removeServerRequested(string serverId)
   signal discoverServersRequested()
@@ -111,6 +115,13 @@ Item {
   readonly property bool setupVisible: showSetup || !configured || tlsUntrusted
   readonly property int failedTasks24h: (alertsInfo && Number(alertsInfo.failedTasks24h)) ? Number(alertsInfo.failedTasks24h) : 0
   readonly property int highStorageCount: (alertsInfo && Number(alertsInfo.highStorageCount)) ? Number(alertsInfo.highStorageCount) : 0
+  readonly property var firstMissingPermServer: {
+    var list = Model.toArray(serversList)
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].connected && list[i].missingPermissions) return list[i]
+    }
+    return null
+  }
 
   readonly property var nodeFilterChips: {
     // Only show node-level chips when a single server/cluster has 2+ nodes (multi-server uses the top server bar!)
@@ -128,6 +139,9 @@ Item {
     editingServerId = ""
     editingServerLabel = ""
     editingServerTokenId = ""
+    prePinHost = ""
+    prePinHex = ""
+    prePinDisplay = ""
     labelInput.text = ""
     hostInput.text = ""
     tokenIdInput.text = ""
@@ -139,11 +153,19 @@ Item {
     editingServerId = String(srv.id || "")
     editingServerLabel = String(srv.label || "")
     editingServerTokenId = String(srv.tokenId || "")
+    prePinHost = ""
+    prePinHex = ""
+    prePinDisplay = ""
     labelInput.text = String(srv.label || "")
     hostInput.text = srv.port && srv.port !== 8006 ? (srv.host + ":" + srv.port) : String(srv.host || "")
     tokenIdInput.text = String(srv.tokenId || "")
     tokenSecretInput.text = ""
     Qt.callLater(function() { hostInput.forceActiveFocus() })
+  }
+
+  function _effectivePinForForm() {
+    if (prePinHex && hostInput.text.trim() === prePinHost) return prePinHex
+    return ""
   }
 
   function _combinedTokenValue() {
@@ -558,6 +580,76 @@ Item {
         }
       }
 
+      // ===================== MISSING PERMISSIONS HELPER BANNER =====================
+      Rectangle {
+        visible: popup.firstMissingPermServer !== null && !popup.setupVisible
+        width: parent.width
+        implicitHeight: visible ? mpCol.implicitHeight + Style.space(12) : 0
+        radius: popup._cardRadius()
+        color: Qt.rgba(popup.warnCol.r, popup.warnCol.g, popup.warnCol.b, 0.13)
+        border.width: Style.spacing.hairline
+        border.color: Qt.rgba(popup.warnCol.r, popup.warnCol.g, popup.warnCol.b, 0.55)
+
+        Column {
+          id: mpCol
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: Style.space(8)
+          spacing: Style.space(5)
+
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: popup.firstMissingPermServer
+              ? "󰀦  " + strings.t("setup.missingPermTitle").arg(popup.firstMissingPermServer.label).arg(popup.firstMissingPermServer.tokenId || "API token")
+              : ""
+            color: popup.warnCol
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            font.bold: true
+          }
+
+          PlainText {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: strings.t("setup.missingPermHint")
+            color: popup.fg
+            font.family: Style.font.family
+            font.pixelSize: Math.max(9, Style.font.caption - 1)
+          }
+
+          Row {
+            spacing: Style.space(6)
+            Button {
+              text: strings.t("setup.openPermissions")
+              iconText: "󰏌"
+              fontSize: Style.font.caption
+              iconSize: Style.font.caption
+              bordered: true
+              horizontalPadding: Style.space(8)
+              verticalPadding: Style.space(2)
+              foreground: popup.warnCol
+              accent: popup.warnCol
+              onClicked: if (popup.firstMissingPermServer) popup.openPermissionsPageRequested(popup.firstMissingPermServer.baseUrl)
+            }
+            Button {
+              text: strings.t("setup.recheck")
+              iconText: "󰑐"
+              iconSpinning: popup.loadingSnapshot
+              fontSize: Style.font.caption
+              iconSize: Style.font.caption
+              bordered: true
+              horizontalPadding: Style.space(8)
+              verticalPadding: Style.space(2)
+              foreground: popup.fg
+              accent: popup.accent
+              onClicked: popup.refreshRequested()
+            }
+          }
+        }
+      }
+
       // ===================== COLLAPSIBLE API & MULTI-SERVER SETUP =====================
       Rectangle {
         visible: popup.setupVisible
@@ -620,7 +712,7 @@ Item {
             }
 
             Button {
-              text: strings.t("setup.openTokens")
+              text: strings.t("setup.stepTokens")
               iconText: "󰏌"
               fontSize: Math.max(9, Style.font.caption - 1)
               iconSize: Math.max(9, Style.font.caption - 1)
@@ -628,6 +720,17 @@ Item {
               verticalPadding: Style.space(2)
               foreground: popup.accent
               onClicked: popup.openTokensPageRequested(hostInput.text.trim())
+            }
+
+            Button {
+              text: strings.t("setup.stepPerms")
+              iconText: "󰏌"
+              fontSize: Math.max(9, Style.font.caption - 1)
+              iconSize: Math.max(9, Style.font.caption - 1)
+              horizontalPadding: Style.space(6)
+              verticalPadding: Style.space(2)
+              foreground: popup.accent
+              onClicked: popup.openPermissionsPageRequested(hostInput.text.trim())
             }
           }
 
@@ -770,14 +873,16 @@ Item {
                       popup.editingServerLabel = ""
                       popup.editingServerTokenId = ""
                       labelInput.text = String(discChip.modelData.label || "")
-                      hostInput.text = discChip.modelData.port && discChip.modelData.port !== 8006
+                      var hStr = discChip.modelData.port && discChip.modelData.port !== 8006
                         ? (discChip.modelData.ip + ":" + discChip.modelData.port)
                         : String(discChip.modelData.ip || "")
+                      hostInput.text = hStr
+                      popup.prePinHost = hStr
+                      popup.prePinHex = String(discChip.modelData.fingerprintHex || "")
+                      popup.prePinDisplay = String(discChip.modelData.fingerprint || "")
+                      if (tokenIdInput.text.trim() === "") tokenIdInput.text = "root@pam!proxlens"
                       tokenSecretInput.text = ""
-                      Qt.callLater(function() {
-                        if (tokenIdInput.text.trim() === "") tokenIdInput.forceActiveFocus()
-                        else tokenSecretInput.forceActiveFocus()
-                      })
+                      Qt.callLater(function() { tokenSecretInput.forceActiveFocus() })
                     }
                   }
 
@@ -837,10 +942,15 @@ Item {
                         popup.editingServerLabel = ""
                         popup.editingServerTokenId = ""
                         labelInput.text = String(discChip.modelData.label || "")
-                        hostInput.text = discChip.modelData.port && discChip.modelData.port !== 8006
+                        var hStr = discChip.modelData.port && discChip.modelData.port !== 8006
                           ? (discChip.modelData.ip + ":" + discChip.modelData.port)
                           : String(discChip.modelData.ip || "")
-                        popup.openWebUiRequested("https://" + discChip.modelData.ip + ":" + (discChip.modelData.port || 8006), "")
+                        hostInput.text = hStr
+                        popup.prePinHost = hStr
+                        popup.prePinHex = String(discChip.modelData.fingerprintHex || "")
+                        popup.prePinDisplay = String(discChip.modelData.fingerprint || "")
+                        if (tokenIdInput.text.trim() === "") tokenIdInput.text = "root@pam!proxlens"
+                        popup.openWebUiRequested("https://" + discChip.modelData.ip + ":" + (discChip.modelData.port || 8006), "v1:0:=cluster/apitoken")
                       }
                     }
                   }
@@ -1019,7 +1129,7 @@ Item {
                 clip: true
                 onAccepted: {
                   if (!popup.savingConfig) {
-                    popup.saveConfigRequested(popup.editingServerId, labelInput.text.trim(), hostInput.text.trim(), popup._combinedTokenValue(), "")
+                    popup.saveConfigRequested(popup.editingServerId, labelInput.text.trim(), hostInput.text.trim(), popup._combinedTokenValue(), popup._effectivePinForForm())
                   }
                 }
               }
@@ -1049,10 +1159,21 @@ Item {
               accent: popup.accent
               onClicked: {
                 if (!popup.savingConfig) {
-                  popup.saveConfigRequested(popup.editingServerId, labelInput.text.trim(), hostInput.text.trim(), popup._combinedTokenValue(), "")
+                  popup.saveConfigRequested(popup.editingServerId, labelInput.text.trim(), hostInput.text.trim(), popup._combinedTokenValue(), popup._effectivePinForForm())
                 }
               }
             }
+          }
+
+          // Subtle confirmation line showing that the discovered server's SHA-256 cert pin is pre-loaded
+          PlainText {
+            visible: popup._effectivePinForForm() !== "" && !popup.tlsUntrusted
+            width: parent.width
+            elide: Text.ElideRight
+            text: "󰌾  " + strings.t("setup.pinReady").arg(popup.prePinDisplay.slice(0, 23))
+            color: popup.okCol
+            font.family: Style.font.family
+            font.pixelSize: Math.max(9, Style.font.caption - 1)
           }
 
           // 1-Click TOFU TLS Fingerprint Pinning Card (shown when stock self-signed Proxmox cert is detected)

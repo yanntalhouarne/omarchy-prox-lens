@@ -96,6 +96,16 @@ function buildApiTokensUrl(rawHostOrBase) {
   return buildWebUiUrl(s, "v1:0:=cluster/apitoken")
 }
 
+function buildPermissionsUrl(rawHostOrBase) {
+  var s = String(rawHostOrBase || "").trim()
+  if (!s) return ""
+  if (s.toLowerCase().indexOf("http://") === 0) return ""
+  if (s.indexOf("https://") !== 0) {
+    s = "https://" + (s.indexOf(":") !== -1 ? s : (s + ":8006"))
+  }
+  return buildWebUiUrl(s, "v1:0:=cluster/permissions")
+}
+
 function buildGuestConsoleUrl(baseUrl, guest) {
   var base = sanitizeHttpsBase(baseUrl)
   if (!base || !guest) return ""

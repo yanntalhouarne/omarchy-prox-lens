@@ -31,6 +31,8 @@ test("HTTPS URL and console builders enforce https:// and reject injection", () 
   assert.equal(M.buildWebUiUrl("https://pve.lan:8006", "v1:0:=node/pve-main"), "https://pve.lan:8006/#v1:0:=node/pve-main")
   assert.equal(M.buildApiTokensUrl("http://192.168.1.10"), "")
   assert.equal(M.buildApiTokensUrl("192.168.1.10"), "https://192.168.1.10:8006/#v1:0:=cluster/apitoken")
+  assert.equal(M.buildPermissionsUrl("192.168.1.10"), "https://192.168.1.10:8006/#v1:0:=cluster/permissions")
+  assert.equal(M.buildPermissionsUrl("http://192.168.1.10"), "")
 
   const vmUrl = M.buildGuestConsoleUrl("https://pve.lan:8006", { type: "qemu", node: "pve-main", vmid: 104 })
   assert.equal(vmUrl, "https://pve.lan:8006/?console=kvm&novnc=1&vmid=104&node=pve-main")

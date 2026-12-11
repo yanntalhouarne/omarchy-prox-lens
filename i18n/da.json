@@ -94,5 +94,12 @@
   "setup.addedBadge": "Tilføjet",
   "setup.openServerWeb": "Åbn %1 Proxmox Web-UI",
   "setup.tokenIdPlaceholder": "root@pam!proxlens",
-  "setup.secretPlaceholder": "Hemmelig UUID…"
+  "setup.secretPlaceholder": "Hemmelig UUID…",
+  "setup.stepTokens": "1. API-tokens",
+  "setup.stepPerms": "2. Tilladelser",
+  "setup.pinReady": "TLS-pin klar (%1…) — Forbind fastgør og verificerer automatisk",
+  "setup.missingPermTitle": "%1 forbundet, men token %2 har ingen tilladelser endnu",
+  "setup.missingPermHint": "I Proxmox: Add → API Token Permission · Path / · Role PVEAuditor · Propagate ✓",
+  "setup.openPermissions": "Åbn Tilladelser",
+  "setup.recheck": "Tjek igen"
 }

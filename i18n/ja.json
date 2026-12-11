@@ -94,5 +94,12 @@
   "setup.addedBadge": "追加済み",
   "setup.openServerWeb": "%1 の Proxmox Web UI を開く",
   "setup.tokenIdPlaceholder": "root@pam!proxlens",
-  "setup.secretPlaceholder": "シークレット UUID…"
+  "setup.secretPlaceholder": "シークレット UUID…",
+  "setup.stepTokens": "1. API トークン",
+  "setup.stepPerms": "2. 権限",
+  "setup.pinReady": "TLS ピン準備完了 (%1…) — 接続時に自動で検証・固定します",
+  "setup.missingPermTitle": "%1 に接続済みですが、トークン %2 に権限がありません",
+  "setup.missingPermHint": "Proxmox で Add → API Token Permission · パス / · ロール PVEAuditor · Propagate ✓",
+  "setup.openPermissions": "権限ページを開く",
+  "setup.recheck": "再確認"
 }

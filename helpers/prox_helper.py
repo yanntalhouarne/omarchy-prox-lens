@@ -1277,9 +1277,28 @@ def _poll_one_server(
         server_base_url=base_url,
         server_host=host,
     )
+    # Detect connected-but-zero-permission API tokens (Privilege Separation enabled without ACL yet)
+    missing_perms = False
+    if (
+        parsed["cluster"]["guestsTotal"] == 0
+        and len(parsed["storage"]) == 0
+        and all(n["maxCpu"] == 0 for n in parsed["nodes"])
+    ):
+        pc, pdata, _, _ = pve_request(
+            host, port, token, "GET", "/api2/json/access/permissions", None, pin, sid, ca_path, 3.0
+        )
+        if pc == 200 and isinstance(pdata, dict):
+            has_any_audit = any(
+                isinstance(v, dict) and (v.get("Sys.Audit") or v.get("VM.Audit") or v.get("Datastore.Audit"))
+                for v in pdata.values()
+            )
+            if not has_any_audit:
+                missing_perms = True
+
     meta.update({
         "connected": True,
         "tlsUntrusted": False,
+        "missingPermissions": missing_perms,
         "error": "",
         "nodesOnline": parsed["cluster"]["nodesOnline"],
         "nodesTotal": parsed["cluster"]["nodesTotal"],
@@ -1380,6 +1399,7 @@ def merge_server_snapshots(results: list[dict[str, Any]]) -> dict[str, Any]:
             "failedTasks24h": failed_tasks,
             "failedBackups24h": failed_backups,
             "highStorageCount": high_storage,
+            "missingPermServers": sum(1 for m in servers_meta if m.get("missingPermissions")),
         },
     }
 

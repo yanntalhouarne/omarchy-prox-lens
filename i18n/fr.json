@@ -94,5 +94,12 @@
   "setup.addedBadge": "Ajouté",
   "setup.openServerWeb": "Ouvrir l'interface web Proxmox de %1",
   "setup.tokenIdPlaceholder": "root@pam!proxlens",
-  "setup.secretPlaceholder": "UUID secret…"
+  "setup.secretPlaceholder": "UUID secret…",
+  "setup.stepTokens": "1. Jetons API",
+  "setup.stepPerms": "2. Permissions",
+  "setup.pinReady": "Épingle TLS prête (%1…) — Connecter épinglera automatiquement",
+  "setup.missingPermTitle": "%1 connecté, mais le jeton %2 n'a pas encore de permissions",
+  "setup.missingPermHint": "Dans Proxmox : Add → API Token Permission · Chemin / · Rôle PVEAuditor · Propagate ✓",
+  "setup.openPermissions": "Ouvrir Permissions",
+  "setup.recheck": "Vérifier"
 }
