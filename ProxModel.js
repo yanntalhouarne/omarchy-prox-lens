@@ -176,6 +176,39 @@ function networkSourceLabel(source) {
   return "LAN"
 }
 
+function summarizeNodesUsage(nodes) {
+  var list = toArray(nodes)
+  var onlineCount = 0
+  var totalCpuWeight = 0
+  var weightedCpuSum = 0
+  var totalCores = 0
+  var memUsed = 0
+  var memTotal = 0
+  for (var i = 0; i < list.length; i++) {
+    var n = list[i]
+    if (!n || !n.online) continue
+    onlineCount++
+    var cores = Math.max(1, Number(n.maxCpu) || 0)
+    var cpu = Math.max(0, Math.min(100, Number(n.cpuPct) || 0))
+    totalCores += Number(n.maxCpu) || 0
+    totalCpuWeight += cores
+    weightedCpuSum += cpu * cores
+    memUsed += Number(n.memUsed) || 0
+    memTotal += Number(n.memTotal) || 0
+  }
+  var cpuPct = totalCpuWeight > 0 ? (weightedCpuSum / totalCpuWeight) : 0
+  var memPct = memTotal > 0 ? ((memUsed / memTotal) * 100.0) : 0
+  return {
+    nodeCount: list.length,
+    onlineCount: onlineCount,
+    totalCores: totalCores,
+    cpuPct: Math.round(cpuPct * 10) / 10,
+    memUsed: memUsed,
+    memTotal: memTotal,
+    memPct: Math.round(memPct * 10) / 10
+  }
+}
+
 function filterByServer(items, serverFilter) {
   var list = toArray(items)
   var sf = String(serverFilter || "all")

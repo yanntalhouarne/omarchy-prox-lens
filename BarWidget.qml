@@ -118,12 +118,19 @@ BarWidget {
 
   function _nodeAddress(serverId, nodeName, fallbackHost) {
     var ns = Model.toArray(effectiveNodes)
+    var sameServerNodes = 0
+    var matchedIp = ""
     for (var i = 0; i < ns.length; i++) {
-      if (ns[i] && ns[i].name === nodeName && (!serverId || ns[i].serverId === serverId) && ns[i].ip) {
-        return String(ns[i].ip)
+      if (!ns[i]) continue
+      if (serverId && ns[i].serverId === serverId) sameServerNodes++
+      if (ns[i].name === nodeName && (!serverId || ns[i].serverId === serverId) && ns[i].ip) {
+        matchedIp = String(ns[i].ip)
       }
     }
-    return fallbackHost || effectiveHost
+    // On single-node servers (e.g. remote ZeroTier/Tailscale host), always prefer the configured
+    // serverHost over the node's internal LAN IP reported by Proxmox.
+    if (sameServerNodes <= 1 && fallbackHost) return String(fallbackHost)
+    return matchedIp || fallbackHost || effectiveHost
   }
 
   function refreshSnapshot(full) {
@@ -255,7 +262,7 @@ BarWidget {
 
   function openNodeSsh(node) {
     if (!node) return
-    var addr = node.ip || node.serverHost || effectiveHost
+    var addr = _nodeAddress(node.serverId, node.name, node.serverHost || node.ip)
     var argv = Model.buildNodeSshArgs(addr, sshUser)
     if (!argv) return
     if (demoMode) {

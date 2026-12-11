@@ -62,6 +62,13 @@ test("filterGuests, filterTasks, and computeHealthState work accurately", () => 
   assert.equal(M.filterGuests(demo.guests, "", "all", "all", "pve-home-8006").length, 4)
   assert.equal(M.filterGuests(demo.guests, "", "all", "all", "pve-itx-8006").length, 2)
   assert.equal(M.filterByServer(demo.storage, "pve-itx-8006").length, 2)
+  const sumAll = M.summarizeNodesUsage(demo.nodes)
+  assert.equal(sumAll.onlineCount, 2)
+  assert.equal(sumAll.totalCores, 24)
+  assert.ok(sumAll.cpuPct > 15 && sumAll.cpuPct < 25)
+  assert.ok(sumAll.memPct > 45 && sumAll.memPct < 60)
+  const sumItx = M.summarizeNodesUsage(M.filterByServer(demo.nodes, "pve-itx-8006"))
+  assert.equal(sumItx.cpuPct, 11.2)
 
   assert.equal(M.filterTasks(demo.tasks, "all", "all").length, 4)
   assert.equal(M.filterTasks(demo.tasks, "all", "pve-itx-8006").length, 1)

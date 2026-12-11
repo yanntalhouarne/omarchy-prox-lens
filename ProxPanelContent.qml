@@ -110,6 +110,7 @@ Item {
 
   readonly property bool multiServer: Model.toArray(serversList).length > 1
   readonly property var visibleNodes: Model.filterByServer(nodesList, serverFilter)
+  readonly property var visibleNodesSummary: Model.summarizeNodesUsage(visibleNodes)
   readonly property var visibleStorage: Model.filterByServer(storageList, serverFilter)
   readonly property var filteredGuests: Model.filterGuests(guestsList, searchQuery, guestFilter, nodeFilter, serverFilter)
   readonly property var filteredTasks: Model.filterTasks(tasksList, taskFilter, serverFilter)
@@ -1724,6 +1725,114 @@ Item {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
                 onClicked: popup.nodeFilter = nfChip.modelData.id
+              }
+            }
+          }
+        }
+
+        // Whole-server CPU & RAM summary strip (adapts to selected server or all servers; click for Nodes tab)
+        Rectangle {
+          visible: popup.configured && popup.visibleNodesSummary.onlineCount > 0 && popup.visibleNodesSummary.memTotal > 0
+          width: parent.width
+          implicitHeight: visible ? Style.space(30) : 0
+          radius: popup._cardRadius()
+          color: hostSumHover.hovered
+            ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.11)
+            : popup.cardBg
+          border.width: Style.spacing.hairline
+          border.color: hostSumHover.hovered
+            ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.40)
+            : popup.cardBorder
+
+          HoverHandler { id: hostSumHover }
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: popup.tabSelected("nodes")
+          }
+
+          RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: Style.space(9)
+            anchors.rightMargin: Style.space(9)
+            spacing: Style.space(10)
+
+            PlainText {
+              text: "󰣀"
+              color: popup.accent
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+            }
+
+            // Host CPU meter
+            RowLayout {
+              Layout.fillWidth: true
+              Layout.preferredWidth: 1
+              spacing: Style.space(6)
+              PlainText {
+                text: "CPU"
+                color: popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Math.max(9, Style.font.caption - 1)
+                font.bold: true
+              }
+              Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: Style.space(5)
+                radius: Style.space(3)
+                color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.10)
+                Rectangle {
+                  width: Math.max(2, parent.width * Math.min(1, Math.max(0, popup.visibleNodesSummary.cpuPct / 100.0)))
+                  height: parent.height
+                  radius: parent.radius
+                  color: popup._usageColor(popup.visibleNodesSummary.cpuPct)
+                }
+              }
+              PlainText {
+                text: popup.visibleNodesSummary.cpuPct.toFixed(1) + "%"
+                color: popup.fg
+                font.family: Style.font.family
+                font.pixelSize: Math.max(9, Style.font.caption - 1)
+                font.bold: true
+              }
+            }
+
+            Rectangle {
+              width: Style.spacing.hairline
+              height: Style.space(14)
+              color: popup.cardBorder
+            }
+
+            // Host RAM meter
+            RowLayout {
+              Layout.fillWidth: true
+              Layout.preferredWidth: 1.55
+              spacing: Style.space(6)
+              PlainText {
+                text: "RAM"
+                color: popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Math.max(9, Style.font.caption - 1)
+                font.bold: true
+              }
+              Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: Style.space(5)
+                radius: Style.space(3)
+                color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.10)
+                Rectangle {
+                  width: Math.max(2, parent.width * Math.min(1, Math.max(0, popup.visibleNodesSummary.memPct / 100.0)))
+                  height: parent.height
+                  radius: parent.radius
+                  color: popup._usageColor(popup.visibleNodesSummary.memPct)
+                }
+              }
+              PlainText {
+                text: Model.formatBytes(popup.visibleNodesSummary.memUsed) + "/" + Model.formatBytes(popup.visibleNodesSummary.memTotal) + " (" + Math.round(popup.visibleNodesSummary.memPct) + "%)"
+                color: popup.fg
+                font.family: Style.font.family
+                font.pixelSize: Math.max(9, Style.font.caption - 1)
+                font.bold: true
               }
             }
           }
