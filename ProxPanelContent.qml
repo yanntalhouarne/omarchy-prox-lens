@@ -1841,7 +1841,7 @@ Item {
         // Guest list card
         Rectangle {
           width: parent.width
-          implicitHeight: Math.min(Style.space(332), Math.max(Style.space(118), guestsCol.implicitHeight + Style.space(14)))
+          implicitHeight: Math.min(Style.space(340), Math.max(Style.space(118), guestsCol.implicitHeight + Style.space(14)))
           radius: popup._cardRadius()
           color: popup.cardBg
           border.width: Style.spacing.hairline
@@ -1888,9 +1888,12 @@ Item {
                   readonly property string shutKey: modelData.id + ":shutdown"
                   readonly property string rebKey: modelData.id + ":reboot"
                   readonly property string stopKey: modelData.id + ":stop"
+                  readonly property real cpuVal: Math.max(0, Math.min(100, Number(modelData.cpuPct) || 0))
+                  readonly property real memVal: Math.max(0, Math.min(100, Number(modelData.memPct) || 0))
+                  readonly property real warnThresh: Math.max(60, popup.storageWarnPct - 12)
 
                   width: guestsCol.width
-                  height: Style.space(46)
+                  height: modelData.running ? Style.space(50) : Style.space(44)
                   radius: Math.max(2, popup._cardRadius() - 2)
                   color: isSelected
                     ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.14)
@@ -1905,43 +1908,46 @@ Item {
                     onHoveredChanged: if (hovered) popup.selectedIndex = gCard.index
                   }
 
-                  RowLayout {
+                  MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: popup.openGuestConsoleRequested(gCard.modelData, false)
+                  }
+
+                  ColumnLayout {
                     anchors.fill: parent
                     anchors.leftMargin: Style.space(9)
                     anchors.rightMargin: Style.space(6)
-                    spacing: Style.space(7)
+                    anchors.topMargin: Style.space(5)
+                    anchors.bottomMargin: Style.space(5)
+                    spacing: Style.space(3)
 
-                    // Running / Stopped / Locked status dot
-                    Rectangle {
-                      width: Style.space(8)
-                      height: Style.space(8)
-                      radius: width / 2
-                      color: gCard.modelData.lock
-                        ? popup.warnCol
-                        : (gCard.modelData.running ? popup.okCol : Qt.rgba(popup.muted.r, popup.muted.g, popup.muted.b, 0.45))
-                      Layout.alignment: Qt.AlignVCenter
-                    }
-
-                    // Guest identity, badges & live CPU/RAM metrics
-                    Item {
+                    // Top row: status dot, identity/badges, and hover/primary actions
+                    RowLayout {
                       Layout.fillWidth: true
-                      Layout.fillHeight: true
+                      spacing: Style.space(7)
 
-                      MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: popup.openGuestConsoleRequested(gCard.modelData, false)
+                      // Running / Stopped / Locked status dot
+                      Rectangle {
+                        Layout.preferredWidth: Style.space(8)
+                        Layout.preferredHeight: Style.space(8)
+                        radius: Style.space(4)
+                        color: gCard.modelData.lock
+                          ? popup.warnCol
+                          : (gCard.modelData.running ? popup.okCol : Qt.rgba(popup.muted.r, popup.muted.g, popup.muted.b, 0.45))
+                        Layout.alignment: Qt.AlignVCenter
                       }
 
-                      Column {
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: Style.space(2)
+                      // Guest identity & badges
+                      Item {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Style.space(20)
+                        clip: true
 
                         Row {
+                          anchors.left: parent.left
+                          anchors.verticalCenter: parent.verticalCenter
                           spacing: Style.space(5)
-                          width: parent.width
 
                           PlainText {
                             text: gCard.modelData.name
@@ -2000,122 +2006,253 @@ Item {
                               }
                             }
                           }
+
+                          // Optional lock pill
+                          Rectangle {
+                            visible: Boolean(gCard.modelData.lock)
+                            radius: Style.space(3)
+                            color: Qt.rgba(popup.warnCol.r, popup.warnCol.g, popup.warnCol.b, 0.16)
+                            border.width: Style.spacing.hairline
+                            border.color: Qt.rgba(popup.warnCol.r, popup.warnCol.g, popup.warnCol.b, 0.45)
+                            implicitWidth: lkTxt.implicitWidth + Style.space(7)
+                            implicitHeight: Style.space(15)
+                            anchors.verticalCenter: parent.verticalCenter
+                            PlainText {
+                              id: lkTxt
+                              anchors.centerIn: parent
+                              text: "󰌾 " + gCard.modelData.lock
+                              color: popup.warnCol
+                              font.family: Style.font.family
+                              font.pixelSize: Math.max(8, Style.font.caption - 1)
+                              font.bold: true
+                            }
+                          }
+                        }
+                      }
+
+                      // Guest actions: Snapshots, Console, Guarded Power Controls
+                      Row {
+                        spacing: Style.space(2)
+                        Layout.alignment: Qt.AlignVCenter
+
+                        Button {
+                          visible: gCard.isHot
+                          iconText: "󰁯"
+                          iconSize: Style.font.caption
+                          tooltipText: Model.neutralizeMarkup(strings.t("action.snapshots").arg(gCard.modelData.name), 64)
+                          horizontalPadding: Style.space(4)
+                          verticalPadding: Style.space(2)
+                          foreground: (popup.snapshotGuest && popup.snapshotGuest.id === gCard.modelData.id) ? popup.accent : popup.muted
+                          onClicked: popup.openSnapshotsRequested(gCard.modelData)
                         }
 
-                        PlainText {
-                          width: parent.width
-                          elide: Text.ElideRight
-                          text: {
-                            var m = gCard.modelData
-                            var loc = (popup.multiServer && m.serverLabel && m.serverLabel !== m.node)
-                              ? (m.serverLabel + "/" + m.node)
-                              : m.node
-                            var pts = [loc]
-                            if (m.running) {
-                              pts.push("CPU " + m.cpuPct.toFixed(1) + "%")
-                              pts.push("RAM " + Model.formatBytes(m.memUsed) + "/" + Model.formatBytes(m.memTotal))
-                              if (m.uptime > 0) pts.push(Model.formatUptime(m.uptime))
-                            } else {
-                              pts.push(strings.t("guests.filterStopped"))
-                              pts.push(m.maxCpu + " vCPU · " + Model.formatBytes(m.memTotal))
-                            }
-                            if (m.lock) pts.push("lock:" + m.lock)
-                            return pts.join(" · ")
-                          }
-                          color: popup.muted
-                          font.family: Style.font.family
-                          font.pixelSize: Style.font.caption
+                        Button {
+                          visible: gCard.isHot && gCard.modelData.type === "lxc" && gCard.modelData.running
+                          iconText: "󰖟"
+                          iconSize: Style.font.caption
+                          tooltipText: Model.neutralizeMarkup(strings.t("action.webConsole"), 64)
+                          horizontalPadding: Style.space(4)
+                          verticalPadding: Style.space(2)
+                          foreground: popup.muted
+                          onClicked: popup.openGuestConsoleRequested(gCard.modelData, true)
+                        }
+
+                        Button {
+                          visible: gCard.isHot && gCard.modelData.running && !popup.readOnlyMode
+                          text: popup.armedActionKey === gCard.rebKey ? strings.t("action.confirm") : ""
+                          iconText: "󰜉"
+                          fontSize: Math.max(9, Style.font.caption - 1)
+                          iconSize: Style.font.caption
+                          tooltipText: Model.neutralizeMarkup(strings.t("action.reboot"), 48)
+                          horizontalPadding: Style.space(4)
+                          verticalPadding: Style.space(2)
+                          foreground: popup.armedActionKey === gCard.rebKey ? popup.warnCol : popup.muted
+                          onClicked: popup._armAction(gCard.rebKey, function() { popup.guestActionRequested(gCard.modelData, "reboot") })
+                        }
+
+                        Button {
+                          visible: gCard.isHot && gCard.modelData.running && !popup.readOnlyMode
+                          text: popup.armedActionKey === gCard.shutKey ? strings.t("action.confirm") : ""
+                          iconText: "󰐥"
+                          fontSize: Math.max(9, Style.font.caption - 1)
+                          iconSize: Style.font.caption
+                          tooltipText: Model.neutralizeMarkup(strings.t("action.shutdown"), 48)
+                          horizontalPadding: Style.space(4)
+                          verticalPadding: Style.space(2)
+                          foreground: popup.armedActionKey === gCard.shutKey ? popup.critCol : popup.muted
+                          onClicked: popup._armAction(gCard.shutKey, function() { popup.guestActionRequested(gCard.modelData, "shutdown") })
+                        }
+
+                        // Primary action: Start (when stopped) or Console (when running)
+                        Button {
+                          visible: !gCard.modelData.running && !popup.readOnlyMode
+                          text: strings.t("action.start")
+                          iconText: "󰐊"
+                          fontSize: Style.font.caption
+                          iconSize: Style.font.caption
+                          bordered: true
+                          horizontalPadding: Style.space(8)
+                          verticalPadding: Style.space(2)
+                          foreground: popup.okCol
+                          accent: popup.okCol
+                          onClicked: popup.guestActionRequested(gCard.modelData, "start")
+                        }
+
+                        Button {
+                          visible: gCard.modelData.running
+                          text: gCard.modelData.type === "lxc" ? "Shell" : "noVNC"
+                          iconText: gCard.modelData.type === "lxc" ? "󰆍" : "󰍹"
+                          fontSize: Style.font.caption
+                          iconSize: Style.font.caption
+                          bordered: true
+                          tooltipText: Model.neutralizeMarkup(
+                            gCard.modelData.type === "lxc"
+                              ? strings.t("action.pctShell").arg(gCard.modelData.node)
+                              : strings.t("action.webConsole"),
+                            64
+                          )
+                          horizontalPadding: Style.space(8)
+                          verticalPadding: Style.space(2)
+                          foreground: popup.fg
+                          accent: popup.accent
+                          onClicked: popup.openGuestConsoleRequested(gCard.modelData, false)
                         }
                       }
                     }
 
-                    // Guest actions: Snapshots, Console, Guarded Power Controls
-                    Row {
-                      spacing: Style.space(2)
-                      Layout.alignment: Qt.AlignVCenter
+                    // Bottom row (running): location/uptime + aligned visual CPU & RAM meters
+                    RowLayout {
+                      visible: gCard.modelData.running
+                      Layout.fillWidth: true
+                      Layout.leftMargin: Style.space(15)
+                      Layout.rightMargin: Style.space(2)
+                      spacing: Style.space(8)
 
-                      Button {
-                        visible: gCard.isHot
-                        iconText: "󰁯"
-                        iconSize: Style.font.caption
-                        tooltipText: Model.neutralizeMarkup(strings.t("action.snapshots").arg(gCard.modelData.name), 64)
-                        horizontalPadding: Style.space(4)
-                        verticalPadding: Style.space(3)
-                        foreground: (popup.snapshotGuest && popup.snapshotGuest.id === gCard.modelData.id) ? popup.accent : popup.muted
-                        onClicked: popup.openSnapshotsRequested(gCard.modelData)
+                      PlainText {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: Style.space(64)
+                        elide: Text.ElideRight
+                        text: {
+                          var m = gCard.modelData
+                          var loc = (popup.multiServer && m.serverLabel && m.serverLabel !== m.node)
+                            ? (m.serverLabel + "/" + m.node)
+                            : m.node
+                          return m.uptime > 0 ? (loc + " · " + Model.formatUptime(m.uptime)) : loc
+                        }
+                        color: popup.muted
+                        font.family: Style.font.family
+                        font.pixelSize: Math.max(9, Style.font.caption - 1)
                       }
 
-                      Button {
-                        visible: gCard.isHot && gCard.modelData.type === "lxc" && gCard.modelData.running
-                        iconText: "󰖟"
-                        iconSize: Style.font.caption
-                        tooltipText: Model.neutralizeMarkup(strings.t("action.webConsole"), 64)
-                        horizontalPadding: Style.space(4)
-                        verticalPadding: Style.space(3)
-                        foreground: popup.muted
-                        onClicked: popup.openGuestConsoleRequested(gCard.modelData, true)
+                      // Inline CPU bar + percentage
+                      RowLayout {
+                        spacing: Style.space(5)
+                        Layout.alignment: Qt.AlignVCenter
+
+                        PlainText {
+                          text: "CPU"
+                          color: popup.muted
+                          font.family: Style.font.family
+                          font.pixelSize: Math.max(9, Style.font.caption - 1)
+                          font.bold: true
+                        }
+
+                        Rectangle {
+                          Layout.preferredWidth: Style.space(48)
+                          Layout.preferredHeight: Style.space(6)
+                          radius: Style.space(3)
+                          color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.11)
+
+                          Rectangle {
+                            width: gCard.cpuVal > 0 ? Math.max(3, parent.width * (gCard.cpuVal / 100.0)) : 0
+                            height: parent.height
+                            radius: parent.radius
+                            color: popup._usageColor(gCard.cpuVal)
+                          }
+                        }
+
+                        PlainText {
+                          Layout.preferredWidth: Style.space(38)
+                          horizontalAlignment: Text.AlignRight
+                          text: gCard.cpuVal.toFixed(1) + "%"
+                          color: gCard.cpuVal >= gCard.warnThresh ? popup._usageColor(gCard.cpuVal) : popup.fg
+                          font.family: Style.font.family
+                          font.pixelSize: Math.max(9, Style.font.caption - 1)
+                          font.bold: true
+                        }
                       }
 
-                      Button {
-                        visible: gCard.isHot && gCard.modelData.running && !popup.readOnlyMode
-                        text: popup.armedActionKey === gCard.rebKey ? strings.t("action.confirm") : ""
-                        iconText: "󰜉"
-                        fontSize: Math.max(9, Style.font.caption - 1)
-                        iconSize: Style.font.caption
-                        tooltipText: Model.neutralizeMarkup(strings.t("action.reboot"), 48)
-                        horizontalPadding: Style.space(4)
-                        verticalPadding: Style.space(3)
-                        foreground: popup.armedActionKey === gCard.rebKey ? popup.warnCol : popup.muted
-                        onClicked: popup._armAction(gCard.rebKey, function() { popup.guestActionRequested(gCard.modelData, "reboot") })
+                      Rectangle {
+                        Layout.preferredWidth: Style.spacing.hairline
+                        Layout.preferredHeight: Style.space(10)
+                        color: popup.cardBorder
                       }
 
-                      Button {
-                        visible: gCard.isHot && gCard.modelData.running && !popup.readOnlyMode
-                        text: popup.armedActionKey === gCard.shutKey ? strings.t("action.confirm") : ""
-                        iconText: "󰐥"
-                        fontSize: Math.max(9, Style.font.caption - 1)
-                        iconSize: Style.font.caption
-                        tooltipText: Model.neutralizeMarkup(strings.t("action.shutdown"), 48)
-                        horizontalPadding: Style.space(4)
-                        verticalPadding: Style.space(3)
-                        foreground: popup.armedActionKey === gCard.shutKey ? popup.critCol : popup.muted
-                        onClicked: popup._armAction(gCard.shutKey, function() { popup.guestActionRequested(gCard.modelData, "shutdown") })
-                      }
+                      // Inline RAM bar + percentage + compact used/total
+                      RowLayout {
+                        spacing: Style.space(5)
+                        Layout.alignment: Qt.AlignVCenter
 
-                      // Primary action: Start (when stopped) or Console (when running)
-                      Button {
-                        visible: !gCard.modelData.running && !popup.readOnlyMode
-                        text: strings.t("action.start")
-                        iconText: "󰐊"
-                        fontSize: Style.font.caption
-                        iconSize: Style.font.caption
-                        bordered: true
-                        horizontalPadding: Style.space(8)
-                        verticalPadding: Style.space(3)
-                        foreground: popup.okCol
-                        accent: popup.okCol
-                        onClicked: popup.guestActionRequested(gCard.modelData, "start")
-                      }
+                        PlainText {
+                          text: "RAM"
+                          color: popup.muted
+                          font.family: Style.font.family
+                          font.pixelSize: Math.max(9, Style.font.caption - 1)
+                          font.bold: true
+                        }
 
-                      Button {
-                        visible: gCard.modelData.running
-                        text: gCard.modelData.type === "lxc" ? "Shell" : "noVNC"
-                        iconText: gCard.modelData.type === "lxc" ? "󰆍" : "󰍹"
-                        fontSize: Style.font.caption
-                        iconSize: Style.font.caption
-                        bordered: true
-                        tooltipText: Model.neutralizeMarkup(
-                          gCard.modelData.type === "lxc"
-                            ? strings.t("action.pctShell").arg(gCard.modelData.node)
-                            : strings.t("action.webConsole"),
-                          64
-                        )
-                        horizontalPadding: Style.space(8)
-                        verticalPadding: Style.space(3)
-                        foreground: popup.fg
-                        accent: popup.accent
-                        onClicked: popup.openGuestConsoleRequested(gCard.modelData, false)
+                        Rectangle {
+                          Layout.preferredWidth: Style.space(54)
+                          Layout.preferredHeight: Style.space(6)
+                          radius: Style.space(3)
+                          color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.11)
+
+                          Rectangle {
+                            width: gCard.memVal > 0 ? Math.max(3, parent.width * (gCard.memVal / 100.0)) : 0
+                            height: parent.height
+                            radius: parent.radius
+                            color: popup._usageColor(gCard.memVal)
+                          }
+                        }
+
+                        PlainText {
+                          Layout.preferredWidth: Style.space(30)
+                          horizontalAlignment: Text.AlignRight
+                          text: Math.round(gCard.memVal) + "%"
+                          color: gCard.memVal >= gCard.warnThresh ? popup._usageColor(gCard.memVal) : popup.fg
+                          font.family: Style.font.family
+                          font.pixelSize: Math.max(9, Style.font.caption - 1)
+                          font.bold: true
+                        }
+
+                        PlainText {
+                          Layout.preferredWidth: Style.space(56)
+                          horizontalAlignment: Text.AlignRight
+                          elide: Text.ElideRight
+                          text: Model.formatMemRatioCompact(gCard.modelData.memUsed, gCard.modelData.memTotal)
+                          color: popup.muted
+                          font.family: Style.font.family
+                          font.pixelSize: Math.max(9, Style.font.caption - 1)
+                        }
                       }
+                    }
+
+                    // Bottom row (stopped): quiet allocation summary
+                    PlainText {
+                      visible: !gCard.modelData.running
+                      Layout.fillWidth: true
+                      Layout.leftMargin: Style.space(15)
+                      elide: Text.ElideRight
+                      text: {
+                        var m = gCard.modelData
+                        var loc = (popup.multiServer && m.serverLabel && m.serverLabel !== m.node)
+                          ? (m.serverLabel + "/" + m.node)
+                          : m.node
+                        return loc + " · " + strings.t("guests.filterStopped") + " · " + m.maxCpu + " vCPU · " + Model.formatBytes(m.memTotal)
+                      }
+                      color: popup.muted
+                      font.family: Style.font.family
+                      font.pixelSize: Math.max(9, Style.font.caption - 1)
                     }
                   }
                 }

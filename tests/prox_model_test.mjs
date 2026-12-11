@@ -92,6 +92,11 @@ test("filterGuests, filterTasks, and computeHealthState work accurately", () => 
 
 test("formatters and bar tooltip produce clean neutralized output", () => {
   assert.equal(M.formatBytes(1073741824), "1.0 GB")
+  assert.equal(M.formatBytesCompact(268435456), "256M")
+  assert.equal(M.formatBytesCompact(17179869184), "16G")
+  assert.equal(M.formatMemRatioCompact(268435456, 1073741824), "256M/1G")
+  assert.equal(M.formatMemRatioCompact(13421772800, 17179869184), "12.5/16G")
+  assert.equal(M.formatMemRatioCompact(3221225472, 6442450944), "3/6G")
   assert.equal(M.formatUptime(90061), "1d 1h")
   const tip = M.buildBarTooltip(true, true, { name: "<b>lab</b>", guestsRunning: 5, guestsTotal: 6, nodesOnline: 2, nodesTotal: 2 }, { failedBackups24h: 1 }, "10.0.0.2", { title: "ProxLens" })
   assert.equal(tip.includes("<b>"), false)

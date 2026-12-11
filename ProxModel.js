@@ -146,6 +146,29 @@ function formatBytes(bytes) {
   return (val >= 100 || idx === 0 ? Math.round(val) : val.toFixed(1)) + " " + units[idx]
 }
 
+function formatBytesCompact(bytes) {
+  var b = Number(bytes) || 0
+  if (b <= 0) return "0B"
+  var units = ["B", "K", "M", "G", "T", "P"]
+  var idx = 0
+  var val = b
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024
+    idx++
+  }
+  var num = (val >= 100 || idx === 0) ? String(Math.round(val)) : val.toFixed(1).replace(/\.0$/, "")
+  return num + units[idx]
+}
+
+function formatMemRatioCompact(usedBytes, totalBytes) {
+  var u = formatBytesCompact(usedBytes)
+  var t = formatBytesCompact(totalBytes)
+  var uUnit = u.slice(-1)
+  var tUnit = t.slice(-1)
+  if (uUnit === tUnit) return u.slice(0, -1) + "/" + t
+  return u + "/" + t
+}
+
 function formatUptime(sec) {
   var s = Math.max(0, Math.floor(Number(sec) || 0))
   if (s < 60) return s + "s"
