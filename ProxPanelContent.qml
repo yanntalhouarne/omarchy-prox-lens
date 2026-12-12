@@ -16,6 +16,7 @@ Item {
   required property var strings
   property bool open: false
   property string activeTab: "guests"
+  property string barDisplayMode: "icon"
   property bool configured: false
   property bool connected: false
   property string host: ""
@@ -77,6 +78,7 @@ Item {
   property string armedSnapKey: ""    // e.g. "rollback:clean-base" or "delete:clean-base"
 
   signal tabSelected(string tab)
+  signal barDisplayChanged(string mode)
   signal closeRequested()
   signal refreshRequested()
   signal openWebUiRequested(string baseOverride, string hashPath)
@@ -725,6 +727,74 @@ Item {
               foreground: (popup.showGuide || !popup.configured) ? popup.accent : popup.muted
               accent: popup.accent
               onClicked: popup.showGuide = !popup.showGuide
+            }
+          }
+
+          // Inline Bar Indicator Style Switcher (Compact Icon vs Detailed Pill)
+          Rectangle {
+            width: parent.width
+            implicitHeight: proxBarStyleRow.implicitHeight + Style.space(10)
+            radius: Math.max(2, popup._cardRadius() - 2)
+            color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.04)
+            border.width: Style.spacing.hairline
+            border.color: popup.cardBorder
+
+            RowLayout {
+              id: proxBarStyleRow
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              anchors.leftMargin: Style.space(8)
+              anchors.rightMargin: Style.space(6)
+              spacing: Style.space(8)
+
+              PlainText {
+                text: strings.t("setup.barDisplay")
+                color: popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                Layout.fillWidth: true
+              }
+
+              Row {
+                spacing: Style.space(4)
+                Repeater {
+                  model: [
+                    { id: "icon", label: strings.t("setup.barIcon") },
+                    { id: "pill", label: strings.t("setup.barPill") }
+                  ]
+                  delegate: Rectangle {
+                    id: pbdPill
+                    required property var modelData
+                    readonly property bool selected: popup.barDisplayMode === modelData.id
+                    radius: Math.max(2, popup._cardRadius() - 3)
+                    implicitWidth: pbdLbl.implicitWidth + Style.space(10)
+                    implicitHeight: Style.space(20)
+                    color: selected
+                      ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.22)
+                      : (pbdHover.hovered ? Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.08) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.04))
+                    border.width: Style.spacing.hairline
+                    border.color: selected ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.65) : popup.cardBorder
+
+                    PlainText {
+                      id: pbdLbl
+                      anchors.centerIn: parent
+                      text: pbdPill.modelData.label
+                      color: pbdPill.selected ? popup.fg : popup.muted
+                      font.family: Style.font.family
+                      font.pixelSize: Math.max(9, Style.font.caption - 1)
+                      font.bold: pbdPill.selected
+                    }
+                    HoverHandler { id: pbdHover; acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus }
+                    MouseArea {
+                      anchors.fill: parent
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: popup.barDisplayChanged(pbdPill.modelData.id)
+                    }
+                  }
+                }
+              }
             }
           }
 

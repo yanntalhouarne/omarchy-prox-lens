@@ -106,5 +106,8 @@
   "setup.guideTitle": "Na Web UI do Proxmox (Datacenter → Permissions):",
   "setup.guideStep1": "1. API Tokens → Add · User: root@pam · Token ID: proxlens · Privilege Separation ✓ → Copy Secret Value",
   "setup.guideStep2": "2. Permissions → Add → API Token Permission · Path: / · Token: root@pam!proxlens · Role: PVEAuditor (somente leitura) ou função com Sys.Audit, VM.Audit, Datastore.Audit, VM.PowerMgmt, VM.Snapshot · Propagate ✓",
-  "setup.guideStep3": "3. Clique em Colar acima e depois em Conectar (ou Adicionar servidor)."
+  "setup.guideStep3": "3. Clique em Colar acima e depois em Conectar (ou Adicionar servidor).",
+  "setup.barDisplay": "Indicador na barra",
+  "setup.barIcon": "Ícone compacto",
+  "setup.barPill": "Pílula detalhada"
 }

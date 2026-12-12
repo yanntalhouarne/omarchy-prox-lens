@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.yanntalhouarne.prox-lens",
   "name": "ProxLens",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Yann Talhouarne",
   "license": "MIT",
   "description": "Multi-server Proxmox VE cockpit for Omarchy: live VMs/LXCs, nodes, storage & backup alerts, inline snapshots, guarded power actions, and 1-click consoles",

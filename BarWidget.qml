@@ -18,7 +18,8 @@ BarWidget {
   property bool demoMode: false
 
   // Live persisted settings from ~/.config/omarchy/shell.json
-  property string barDisplayMode: String(setting("barDisplay", "icon") || "icon")
+  property string previewBarDisplay: ""
+  readonly property string barDisplayMode: previewBarDisplay || String(setting("barDisplay", "icon") || "icon")
   readonly property int refreshIntervalSec: Math.max(10, Math.min(120, Math.round(Number(setting("refreshIntervalSec", 20)) || 20)))
   readonly property bool readOnlyMode: setting("readOnlyMode", false) === true
   readonly property string sshUser: Model.sanitizeUser(setting("sshUser", "root")) || "root"
@@ -114,6 +115,24 @@ BarWidget {
     toastText = Model.truncateText(msg, 150)
     toastIsError = Boolean(isErr)
     toastTimer.restart()
+  }
+
+  function _persistPatch(patch) {
+    var next = Model.mergeInlineSettings(root.settings, patch)
+    next.id = root.moduleName
+    root.settings = next
+    if (root.bar && root.bar.shell && typeof root.bar.shell.updateEntryInline === "function") {
+      root.bar.shell.updateEntryInline(root.moduleName, next)
+    }
+  }
+
+  function setBarDisplay(mode) {
+    var next = mode === "pill" ? "pill" : "icon"
+    if (demoMode) {
+      previewBarDisplay = next
+      return
+    }
+    _persistPatch({ barDisplay: next })
   }
 
   function _nodeAddress(serverId, nodeName, fallbackHost) {
@@ -793,6 +812,7 @@ BarWidget {
       open: root.popupOpen
       strings: strings
       activeTab: root.activeTab
+      barDisplayMode: root.barDisplayMode
       configured: root.effectiveConfigured
       connected: root.effectiveConnected
       host: root.effectiveHost
@@ -832,6 +852,7 @@ BarWidget {
       toastIsError: root.toastIsError
 
       onTabSelected: function(tab) { root.activeTab = tab }
+      onBarDisplayChanged: function(mode) { root.setBarDisplay(mode) }
       onCloseRequested: root.close()
       onRefreshRequested: root.refreshSnapshot(true)
       onOpenWebUiRequested: function(base, h) { root.openWebUi(base, h) }
