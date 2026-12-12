@@ -6,6 +6,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -198,6 +200,47 @@ class ProxHelperTest(unittest.TestCase):
             b"\x06\x03\x55\x04\x03\x0c\x09pve.condo"
         )
         self.assertEqual(PH._extract_cert_cn_der(fake_der), "pve.condo")
+
+    def test_response_total_deadline_and_private_creds_checks(self) -> None:
+        # Simulate a slow trickling response that never hits socket inactivity timeout
+        class _FakeSock:
+            def __init__(self) -> None:
+                self.timeouts: list[float] = []
+
+            def settimeout(self, t: float) -> None:
+                self.timeouts.append(t)
+
+        class _FakeConn:
+            def __init__(self) -> None:
+                self.sock = _FakeSock()
+
+        class _TrickleResp:
+            def read(self, n: int) -> bytes:
+                time.sleep(0.06)
+                return b"x" * min(n, 4)
+
+        conn = _FakeConn()
+        t0 = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            PH._read_response_with_deadline(_TrickleResp(), conn, 1024 * 1024, t0 + 0.18)
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 0.5)
+        self.assertTrue(len(conn.sock.timeouts) >= 2)
+
+        # Unsafe permissions or symlink on credentials file must be refused on read
+        with tempfile.TemporaryDirectory() as td:
+            cpath = os.path.join(td, "credentials.json")
+            PH._write_servers(
+                [{"id": "pve", "label": "pve", "host": "10.0.0.2", "port": 8006, "token": "u@pam!t=12345678-1234-1234-1234-123456789abc", "pinnedFingerprint": ""}],
+                creds_path=cpath,
+            )
+            self.assertEqual(len(PH._read_servers(creds_path=cpath)), 1)
+            os.chmod(cpath, 0o644)
+            self.assertEqual(PH._read_servers(creds_path=cpath), [])
+            link_path = os.path.join(td, "link.json")
+            os.chmod(cpath, 0o600)
+            os.symlink(cpath, link_path)
+            self.assertEqual(PH._read_servers(creds_path=link_path), [])
 
     def test_cli_config_status_and_invalid_guest_action_rejected(self) -> None:
         res = subprocess.run(

@@ -141,6 +141,7 @@ BarWidget {
     if (full) cmd.push("--full")
     snapshotProc.command = cmd
     snapshotProc.running = true
+    snapshotWatchdog.restart()
   }
 
   function saveConfig(serverId, labelVal, hostVal, tokenVal, pinHex) {
@@ -364,10 +365,25 @@ BarWidget {
   }
 
   Component.onDestruction: {
+    snapshotWatchdog.stop()
+    if (snapshotProc.running) snapshotProc.running = false
     if (saveProc.running) {
       saveProc.payload = ""
       saveProc.stdinEnabled = false
       saveProc.running = false
+    }
+  }
+
+  Timer {
+    id: snapshotWatchdog
+    interval: 15000
+    onTriggered: {
+      if (snapshotProc.running) {
+        snapshotProc.running = false
+        snapshotProc.buf = ""
+        root.loadingSnapshot = false
+        root.lastError = strings.t("error.requestFailed")
+      }
     }
   }
 
@@ -403,6 +419,7 @@ BarWidget {
     property string buf: ""
     stdout: SplitParser { onRead: function(line) { snapshotProc.buf += line } }
     onExited: function() {
+      snapshotWatchdog.stop()
       root.loadingSnapshot = false
       if (!snapshotProc.buf) return
       try {

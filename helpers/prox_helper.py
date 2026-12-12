@@ -26,8 +26,10 @@ import re
 import shutil
 import socket
 import ssl
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 from typing import Any
@@ -37,6 +39,8 @@ CREDS_PATH = os.path.join(CONFIG_DIR, "credentials.json")
 CA_PATH = os.path.join(CONFIG_DIR, "ca.pem")
 
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+READ_CHUNK_BYTES = 16384
+SERVER_POLL_DEADLINE_SEC = 10.0
 MAX_SERVERS = 8
 MAX_GUESTS = 240
 MAX_TASKS = 50
@@ -152,16 +156,33 @@ def token_public_id(token: str) -> str:
 
 def _read_servers(creds_path: str = CREDS_PATH) -> list[dict[str, Any]]:
     """Read v2 multi-server credentials (or transparently upgrade v1 single-server JSON)."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        st = os.lstat(creds_path)
-        if not os.path.isfile(creds_path) or os.path.islink(creds_path) or st.st_size > 32768:
+        fd = os.open(creds_path, flags)
+    except OSError:
+        return []
+    try:
+        st = os.fstat(fd)
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or st.st_uid != os.getuid()
+            or (st.st_mode & 0o077) != 0
+            or st.st_size > 32768
+        ):
             return []
-        with open(creds_path, "r", encoding="utf-8") as fh:
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            fd = -1
             data = json.load(fh)
         if not isinstance(data, dict):
             return []
     except (OSError, ValueError):
         return []
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
     raw_list: list[Any] = []
     if isinstance(data.get("servers"), list):
@@ -207,21 +228,33 @@ def _read_servers(creds_path: str = CREDS_PATH) -> list[dict[str, Any]]:
 
 
 def _write_servers(servers: list[dict[str, Any]], creds_path: str = CREDS_PATH) -> None:
-    parent = os.path.dirname(creds_path)
+    parent = os.path.dirname(creds_path) or "."
+    if os.path.islink(parent):
+        raise OSError("Refusing to write credentials into a symlinked directory.")
     os.makedirs(parent, mode=0o700, exist_ok=True)
+    pst = os.lstat(parent)
+    if not stat.S_ISDIR(pst.st_mode) or pst.st_uid != os.getuid():
+        raise OSError("Refusing to write credentials into an untrusted directory.")
     try:
         os.chmod(parent, 0o700)
     except OSError:
         pass
-    tmp = f"{creds_path}.tmp.{os.getpid()}"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd, tmp = tempfile.mkstemp(prefix=".creds-", suffix=".tmp", dir=parent)
     try:
+        os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = -1
             json.dump({"version": 2, "servers": servers[:MAX_SERVERS]}, fh, indent=2)
             fh.write("\n")
-        os.chmod(tmp, 0o600)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, creds_path)
     except Exception:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             os.unlink(tmp)
         except OSError:
@@ -309,6 +342,41 @@ def _tls_mode(pinned_hex: str, server_id: str = "", ca_path: str = CA_PATH) -> s
     return "system-ca"
 
 
+def _remaining_deadline(deadline: float) -> float:
+    rem = deadline - time.monotonic()
+    if rem <= 0:
+        raise TimeoutError("Request exceeded total deadline.")
+    return rem
+
+
+def _read_response_with_deadline(
+    resp: http.client.HTTPResponse,
+    conn: http.client.HTTPSConnection,
+    max_bytes: int,
+    deadline: float,
+) -> tuple[bytes, bool]:
+    """Read an HTTP response body bounded by both total byte cap and total wall-clock deadline."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        rem = _remaining_deadline(deadline)
+        if conn.sock is not None:
+            conn.sock.settimeout(max(0.05, rem))
+        want = min(READ_CHUNK_BYTES, max_bytes + 1 - total)
+        if want <= 0:
+            return b"".join(chunks), True
+        part = resp.read(want)
+        if not part:
+            break
+        total += len(part)
+        if total > max_bytes:
+            return b"", True
+        chunks.append(part)
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Request exceeded total deadline.")
+    return b"".join(chunks), False
+
+
 def pve_request(
     host: str,
     port: int,
@@ -320,23 +388,28 @@ def pve_request(
     server_id: str = "",
     ca_path: str = CA_PATH,
     timeout: float = 5.5,
+    total_deadline: float | None = None,
 ) -> tuple[int, Any, str, bool]:
     """
-    Execute an authenticated HTTPS request against Proxmox VE API v2.
+    Execute an authenticated HTTPS request against Proxmox VE API v2 with both
+    socket inactivity timeout and a strict total wall-clock deadline.
     Returns (http_status, data_payload, error_msg, tls_untrusted).
     """
+    budget = max(0.2, float(total_deadline if total_deadline is not None else timeout))
+    deadline = time.monotonic() + budget
     ca_file = _resolve_ca_file(server_id, ca_path)
     mode = "ca-file" if ca_file else ("pinned" if normalize_fingerprint(pinned_hex) else "system-ca")
     conn: http.client.HTTPSConnection | None = None
     try:
+        sock_timeout = min(max(0.2, float(timeout)), _remaining_deadline(deadline))
         if mode == "ca-file":
             ctx = ssl.create_default_context(cafile=ca_file)
-            conn = http.client.HTTPSConnection(host, port=port, timeout=timeout, context=ctx)
+            conn = http.client.HTTPSConnection(host, port=port, timeout=sock_timeout, context=ctx)
         elif mode == "pinned":
-            conn = _PinnedHTTPSConnection(host, port=port, pinned_hex=pinned_hex, timeout=timeout)
+            conn = _PinnedHTTPSConnection(host, port=port, pinned_hex=pinned_hex, timeout=sock_timeout)
         else:
             ctx = ssl.create_default_context()
-            conn = http.client.HTTPSConnection(host, port=port, timeout=timeout, context=ctx)
+            conn = http.client.HTTPSConnection(host, port=port, timeout=sock_timeout, context=ctx)
 
         headers = {
             "Authorization": f"PVEAPIToken={token}",
@@ -354,10 +427,15 @@ def pve_request(
                 body = encoded.encode("utf-8")
                 headers["Content-Type"] = "application/x-www-form-urlencoded"
 
+        conn.connect()
+        if conn.sock is not None:
+            conn.sock.settimeout(max(0.05, _remaining_deadline(deadline)))
         conn.request(method, req_path, body=body, headers=headers)
+        if conn.sock is not None:
+            conn.sock.settimeout(max(0.05, _remaining_deadline(deadline)))
         resp = conn.getresponse()
-        raw = resp.read(MAX_RESPONSE_BYTES + 1)
-        if len(raw) > MAX_RESPONSE_BYTES:
+        raw, exceeded = _read_response_with_deadline(resp, conn, MAX_RESPONSE_BYTES, deadline)
+        if exceeded:
             return resp.status, None, "Proxmox API response exceeded safety size limit.", False
         status = resp.status
         text = raw.decode("utf-8", "replace")
@@ -384,7 +462,7 @@ def pve_request(
         msg = clean_text(str(exc), 140)
         untrusted = "certificate verify failed" in msg.lower() or "self-signed" in msg.lower()
         return 0, None, msg, untrusted
-    except socket.timeout:
+    except (socket.timeout, TimeoutError):
         return 0, None, f"Connection to {host}:{port} timed out.", False
     except OSError as exc:
         return 0, None, clean_text(str(exc), 140), False
@@ -1431,9 +1509,32 @@ def cmd_snapshot(full: bool, storage_warn_pct: int, creds_path: str = CREDS_PATH
             "alerts": {"offlineServers": 0, "offlineNodes": 0, "failedTasks24h": 0, "failedBackups24h": 0, "highStorageCount": 0},
         }
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(servers), 6)) as ex:
-        futs = [ex.submit(_poll_one_server, srv, full, storage_warn_pct, ca_path) for srv in servers]
-        results = [f.result() for f in futs]
+    ex = concurrent.futures.ThreadPoolExecutor(max_workers=min(len(servers), 6))
+    fut_map = {ex.submit(_poll_one_server, srv, full, storage_warn_pct, ca_path): srv for srv in servers}
+    done, _pending = concurrent.futures.wait(fut_map.keys(), timeout=SERVER_POLL_DEADLINE_SEC)
+    results: list[dict[str, Any]] = []
+    for fut, srv in fut_map.items():
+        if fut in done:
+            try:
+                results.append(fut.result())
+                continue
+            except Exception as exc:
+                err_msg = clean_text(str(exc), 140) or "Server poll failed."
+        else:
+            fut.cancel()
+            err_msg = f"Connection to {srv['host']}:{srv['port']} timed out."
+        meta = _public_server_meta(srv, ca_path)
+        meta.update({
+            "connected": False,
+            "tlsUntrusted": False,
+            "error": err_msg,
+            "nodesOnline": 0,
+            "nodesTotal": 0,
+            "guestsRunning": 0,
+            "guestsTotal": 0,
+        })
+        results.append({"meta": meta, "parsed": None})
+    ex.shutdown(wait=False, cancel_futures=True)
 
     merged = merge_server_snapshots(results)
     merged["tools"] = tools
