@@ -18,6 +18,7 @@ BarWidget {
   property bool demoMode: false
 
   // Live persisted settings from ~/.config/omarchy/shell.json
+  property string barDisplayMode: String(setting("barDisplay", "icon") || "icon")
   readonly property int refreshIntervalSec: Math.max(10, Math.min(120, Math.round(Number(setting("refreshIntervalSec", 20)) || 20)))
   readonly property bool readOnlyMode: setting("readOnlyMode", false) === true
   readonly property string sshUser: Model.sanitizeUser(setting("sshUser", "root")) || "root"
@@ -88,6 +89,7 @@ BarWidget {
   readonly property string healthState: Model.computeHealthState(effectiveConfigured, effectiveConnected, effectiveAlerts)
   readonly property int runningCount: (effectiveCluster && Number(effectiveCluster.guestsRunning)) ? Number(effectiveCluster.guestsRunning) : 0
   readonly property int totalCount: (effectiveCluster && Number(effectiveCluster.guestsTotal)) ? Number(effectiveCluster.guestsTotal) : 0
+  readonly property bool showPill: barDisplayMode === "pill" && !vertical && effectiveConfigured && effectiveConnected && totalCount > 0
 
   readonly property string pluginDir: {
     var u = String(Qt.resolvedUrl("."))
@@ -666,8 +668,8 @@ BarWidget {
     text: ""
     labelVisible: false
     hasVisualContent: true
-    fixedWidth: root.vertical ? -1 : Math.ceil(barIcon.width + Style.spaceReal(9))
-    fixedHeight: root.vertical ? Math.ceil(barIcon.height + Style.spaceReal(7)) : -1
+    fixedWidth: root.vertical ? -1 : Math.ceil(barContent.implicitWidth + (root.showPill ? Style.spaceReal(12) : Style.spaceReal(9)))
+    fixedHeight: root.vertical ? Math.ceil(barContent.implicitHeight + Style.spaceReal(7)) : -1
     tooltipText: Model.buildBarTooltip(
       root.effectiveConfigured,
       root.effectiveConnected,
@@ -699,19 +701,77 @@ BarWidget {
       }
     }
 
-    // Compact icon-only indicator: monochrome when disconnected, theme-colored when connected
-    ProxLensIcon {
-      id: barIcon
+    // Compact icon-only indicator (default) or detailed guest-count pill
+    Item {
+      id: barContent
       anchors.centerIn: parent
-      width: Math.max(15, Math.round(Style.font.body + 2))
-      height: width
-      iconColor: {
+      implicitWidth: root.showPill ? pillRect.implicitWidth : barIcon.width
+      implicitHeight: root.showPill ? pillRect.implicitHeight : barIcon.height
+
+      readonly property color stateCol: {
         if (!root.effectiveConnected) {
           return root.bar ? root.bar.barForeground : Commons.Color.foreground
         }
         if (root.healthState === "error") return Commons.Color.urgent
         if (root.healthState === "warn") return Commons.Color.warning
         return Commons.Color.accent
+      }
+
+      ProxLensIcon {
+        id: barIcon
+        visible: !root.showPill
+        anchors.centerIn: parent
+        width: Math.max(15, Math.round(Style.font.body + 2))
+        height: width
+        iconColor: barContent.stateCol
+      }
+
+      Rectangle {
+        id: pillRect
+        visible: root.showPill
+        anchors.centerIn: parent
+        radius: Math.min(Style.cornerRadius > 0 ? Style.cornerRadius : Style.space(4), Style.space(6))
+        color: root.healthState === "ok"
+          ? Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.08)
+          : Qt.rgba(barContent.stateCol.r, barContent.stateCol.g, barContent.stateCol.b, 0.18)
+        border.width: Style.spacing.hairline
+        border.color: root.healthState === "ok"
+          ? Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.18)
+          : Qt.rgba(barContent.stateCol.r, barContent.stateCol.g, barContent.stateCol.b, 0.65)
+        implicitWidth: pillRow.implicitWidth + Style.space(10)
+        implicitHeight: Style.space(20)
+
+        Row {
+          id: pillRow
+          anchors.centerIn: parent
+          spacing: Style.space(4)
+
+          Rectangle {
+            width: Style.space(6)
+            height: Style.space(6)
+            radius: width / 2
+            color: root.healthState === "ok" ? "#34d399" : barContent.stateCol
+            anchors.verticalCenter: parent.verticalCenter
+          }
+
+          ProxLensIcon {
+            width: Math.max(13, Math.round(Style.font.bodySmall + 2))
+            height: width
+            iconColor: root.healthState === "ok"
+              ? (root.bar ? root.bar.barForeground : Commons.Color.foreground)
+              : barContent.stateCol
+            anchors.verticalCenter: parent.verticalCenter
+          }
+
+          PlainText {
+            text: root.runningCount + "/" + root.totalCount
+            color: root.bar ? root.bar.barForeground : Commons.Color.foreground
+            font.family: root.bar ? root.bar.fontFamily : Style.font.family
+            font.pixelSize: Math.max(10, Math.round(Style.font.bodySmall))
+            font.bold: true
+            anchors.verticalCenter: parent.verticalCenter
+          }
+        }
       }
     }
   }

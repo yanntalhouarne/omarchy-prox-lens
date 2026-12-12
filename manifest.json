@@ -23,12 +23,24 @@
   },
   "settings": {
     "defaults": {
+      "barDisplay": "icon",
       "refreshIntervalSec": 20,
       "readOnlyMode": false,
       "sshUser": "root",
       "storageWarnPct": 85
     },
     "schema": [
+      {
+        "key": "barDisplay",
+        "type": "enum",
+        "label": "Bar indicator style",
+        "description": "Choose between a compact icon-only indicator or a detailed pill showing running/total VMs and LXCs.",
+        "defaultValue": "icon",
+        "options": [
+          { "value": "icon", "label": "Compact icon only (colored when connected)" },
+          { "value": "pill", "label": "Detailed pill (show running/total guests)" }
+        ]
+      },
       {
         "key": "refreshIntervalSec",
         "type": "integer",
