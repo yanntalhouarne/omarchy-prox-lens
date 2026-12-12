@@ -68,7 +68,6 @@ omarchy plugin enable io.github.yanntalhouarne.prox-lens --section right
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `refreshIntervalSec` | `integer` | `20` | Background cluster health poll interval in seconds (`10–120`) |
-| `showBarStats` | `boolean` | `true` | Show running/total guest count pill beside the bar icon |
 | `readOnlyMode` | `boolean` | `false` | Hide power and snapshot write controls for monitoring-only usage |
 | `sshUser` | `string` | `"root"` | SSH username for node shells and LXC `pct enter` terminals |
 | `storageWarnPct` | `integer` | `85` | Datastore usage percentage threshold (`50–98`) for warnings |
